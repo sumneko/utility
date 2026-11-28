@@ -106,3 +106,31 @@ local copy = runFramed('decode', function(interrupt)
     return seri.decode(binRef, nil, interrupt)
 end)
 assert(seri.encode(copy) == binRef, '分帧 decode 结果不一致')
+
+-- 大单表：验证 peekTable 与表构建的分帧
+do
+    local big = {}
+    for i = 1, 200000 do
+        big[i] = i * 2
+    end
+    local bigBin = seri.encode(big)
+    print(string.format('大单表：200000 个元素，序列化 %d 字节', #bigBin))
+
+    benchOnce('大单表 encode', function()
+        seri.encode(big)
+    end, 3)
+
+    benchOnce('大单表 decode', function()
+        seri.decode(bigBin)
+    end, 3)
+
+    local bigEncoded = runFramed('encode 大单表', function(interrupt)
+        return seri.encode(big, nil, nil, interrupt)
+    end)
+    assert(bigEncoded == bigBin, '大单表分帧 encode 输出不一致')
+
+    local bigCopy = runFramed('decode 大单表', function(interrupt)
+        return seri.decode(bigBin, nil, interrupt)
+    end)
+    assert(#bigCopy == 200000 and bigCopy[200000] == 400000, '大单表分帧 decode 结果不一致')
+end

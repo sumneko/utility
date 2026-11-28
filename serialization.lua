@@ -65,11 +65,12 @@ local SepSymbol   = { '<SEP>' }
 local encode
 
 ---@param t table
+---@param ex table
 ---@return any[] keys
 ---@return boolean allSimpleKey
 ---@return string|false keyType -- 键类型一致时为 'string' 或 'number'，混合或其它类型为 false
 ---@return integer? arrayLen
-local function peekTable(t)
+local function peekTable(t, ex)
     ---@type integer?
     local maxInteger = 0
     local arrayLen
@@ -77,6 +78,8 @@ local function peekTable(t)
     local allSimpleKey = true
     ---@type string|false
     local keyType = 'string'
+    local interrupt = ex.interrupt
+    local count = ex.count
     for k in next, t do
         keys[#keys+1] = k
         local tp = type(k)
@@ -102,7 +105,16 @@ local function peekTable(t)
             allSimpleKey = false
             keyType = false
         end
+        if interrupt then
+            count = count + 1
+            if count >= InterruptStep then
+                count = 0
+                ex.count = 0
+                interrupt()
+            end
+        end
     end
+    ex.count = count
     -- 允许一定程度上的稀疏，毕竟稀疏的部分只占一个字节
     if maxInteger and #keys * 4 >= maxInteger then
         arrayLen = maxInteger
@@ -261,7 +273,7 @@ local encodeMethods;encodeMethods = {
 
         local myRef = ex.refid
 
-        local keys, allSimpleKey, keyType, arrayLen = peekTable(value)
+        local keys, allSimpleKey, keyType, arrayLen = peekTable(value, ex)
         if arrayLen then
             buf[#buf+1] = ArrayB
 
@@ -649,7 +661,7 @@ end
 local M = {}
 
 --- 版本号，中间的版本号变化会导致不兼容（新版本序列化的结果旧版本不可反序列化）
-M.version = '1.3.1'
+M.version = '1.3.2'
 
 -- 将一个Lua值序列化为二进制数据。新版本的序列化结果，旧版本无法反序列化。
 ---@param data Serialization.SupportTypes | nil
