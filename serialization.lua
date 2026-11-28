@@ -49,6 +49,8 @@ local Custom  = 'C' -- 自定义数据
 
 local RefStrLen = 4 -- 字符串长度大于此值时保存引用
 
+local InterruptStep = 1024 -- 每编码这么多个值检查一次中断
+
 local EndSymbol   = { '<END>' }
 local ArraySymbol = { '<ARRAY>' }
 local SepSymbol   = { '<SEP>' }
@@ -336,6 +338,16 @@ local encodeMethods;encodeMethods = {
 }
 
 function encode(value, buf, ex, disableHook)
+    local interrupt = ex.interrupt
+    if interrupt then
+        local c = ex.count + 1
+        if c >= InterruptStep then
+            ex.count = 0
+            interrupt()
+        else
+            ex.count = c
+        end
+    end
     local tp = type(value)
     local f = encodeMethods[tp]
     if f then
@@ -618,6 +630,16 @@ local decodeMethods;decodeMethods = {
 ---@param ex table
 ---@return any
 function decode(ex)
+    local interrupt = ex.interrupt
+    if interrupt then
+        local c = ex.count + 1
+        if c >= InterruptStep then
+            ex.count = 0
+            interrupt()
+        else
+            ex.count = c
+        end
+    end
     local tp = stringSub(ex.str, ex.index, ex.index)
     ex.index = ex.index + 1
     return decodeMethods[tp](ex)
@@ -626,14 +648,16 @@ end
 ---@class Serialization
 local M = {}
 
-M.version = '1.3.0'
+--- 版本号，中间的版本号变化会导致不兼容（新版本序列化的结果旧版本不可反序列化）
+M.version = '1.3.1'
 
--- 将一个Lua值序列化为二进制数据。请勿做为长期存储方案，因为二进制数据可能会因为版本更新而不兼容。
+-- 将一个Lua值序列化为二进制数据。新版本的序列化结果，旧版本无法反序列化。
 ---@param data Serialization.SupportTypes | nil
 ---@param hook? fun(value: table): Serialization.SupportTypes | nil, string?
 ---@param ignoreUnknownType? boolean
+---@param interrupt? fun() 中断函数，在协程中调用时可在此 coroutine.yield()
 ---@return string
-function M.encode(data, hook, ignoreUnknownType)
+function M.encode(data, hook, ignoreUnknownType, interrupt)
     if data == nil then
         return ''
     end
@@ -645,16 +669,19 @@ function M.encode(data, hook, ignoreUnknownType)
         simpleMap = {},
         hook = hook,
         ignoreUnknownType = ignoreUnknownType,
+        interrupt = interrupt,
+        count = 0,
     })
 
     return tableConcat(buf)
 end
 
--- 反序列化二进制数据为Lua值
+-- 反序列化二进制数据为Lua值。新版本的序列化结果，旧版本无法反序列化。
 ---@param str string
 ---@param hook? fun(value: Serialization.SupportTypes, tag?: string): Serialization.SupportTypes | nil
+---@param interrupt? fun() 中断函数，在协程中调用时可在此 coroutine.yield()
 ---@return Serialization.SupportTypes | nil
-function M.decode(str, hook)
+function M.decode(str, hook, interrupt)
     if str == '' then
         return nil
     end
@@ -666,6 +693,8 @@ function M.decode(str, hook)
         refMap = {},
         simpleMap = {},
         hook = hook,
+        interrupt = interrupt,
+        count = 0,
     }
 
     local value = decode(ex)
