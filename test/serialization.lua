@@ -168,6 +168,38 @@ do
     test(boundaries)
 end
 
+do
+    local legacy = assert(seri.decode('[123]'))
+    assert(legacy[1] == 1 and legacy[2] == 2 and legacy[3] == 3)
+
+    for _, sample in ipairs {
+        { 17, 1 }, { 256, 2 }, { 65536, 3 }, { 1 << 24, 4 }, { math.mininteger, 5 },
+    } do
+        local ints = {}
+        for i = 1, 513 do
+            ints[i] = sample[1]
+        end
+        local packed = test(ints)
+        assert(packed:sub(1, 1) == 'A' and packed:byte(2) == sample[2])
+        local shared = assert(seri.decode(seri.encode({ ints, ints })))
+        assert(shared[1] == shared[2])
+    end
+
+    local ints = {}
+    for i = 1, 513 do
+        ints[i] = i % 10
+    end
+    assert(test(ints):sub(1, 1) == '[')
+    ints[1] = math.maxinteger
+    assert(test(ints):sub(1, 1) == '[')
+    ints[2] = 1.25
+    assert(test(ints):sub(1, 1) == '[')
+    ints[2] = nil
+    assert(test(ints):sub(1, 1) == '[')
+    ints.extra = true
+    assert(test(ints):sub(1, 1) ~= 'A')
+end
+
 -- 浮点边界
 do
     test(0.0)

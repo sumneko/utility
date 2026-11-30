@@ -6,7 +6,9 @@ local stringChar   = string.char
 local stringUnpack = string.unpack
 local stringSub    = string.sub
 local stringByte   = string.byte
+local stringRep    = string.rep
 local tableConcat  = table.concat
+local tableMove    = table.move
 
 local Number  = 'N' -- 本地编码的数字
 local Double  = 'D' -- 双精度浮点数
@@ -37,6 +39,7 @@ local False   = 'F'
 local Nil     = '!'
 local ArrayB  = '[' -- 开始一张数组的定义
 local ArrayE  = ']' -- 结束一张数组的定义
+local IntArray = 'A'
 local TableB  = 'B' -- 开始一张表的定义（废弃，仅用于兼容）
 local TableE  = 'E' -- 结束一张表的定义（废弃，仅用于兼容）
 local MixB    = '{' -- 开始一张混合表的定义
@@ -73,6 +76,7 @@ local encode
 ---@return boolean allSimpleKey
 ---@return integer? arrayLen
 ---@return integer? shapeRefid
+---@return integer nkeys
 local function peekTable(t, ex)
     ---@type integer?
     local maxInteger = #t
@@ -158,10 +162,80 @@ local function peekTable(t, ex)
     if node then
         shapeRefid = node[ShapeRefid]
     end
-    return allSimpleKey, arrayLen, shapeRefid
+    return allSimpleKey, arrayLen, shapeRefid, nkeys
 end
 
 local UInt8Byte = stringByte(UInt8)
+local IntArrayBlock = 256
+local IntArrayFormats = {}
+for width, spec in ipairs { 'I1', 'I2', 'I3', 'I4', 'i8' } do
+    IntArrayFormats[width] = { [IntArrayBlock] = '<' .. stringRep(spec, IntArrayBlock), spec = spec }
+end
+
+local function encodeIntArray(value, len, buf, ex)
+    local mid = (len + 1) // 2
+    local first, middle, last = value[1], value[mid], value[len]
+    if mathType(first) ~= 'integer'
+    or mathType(middle) ~= 'integer'
+    or mathType(last) ~= 'integer' then
+        return false
+    end
+    if  first >= 0
+    and first < 10
+    and middle >= 0
+    and middle < 10
+    and last >= 0
+    and last < 10 then
+        return false
+    end
+
+    local width, oldSize = 1, 2
+    local interrupt, count = ex.interrupt, ex.count
+    for i = 1, len do
+        local v = value[i]
+        if mathType(v) ~= 'integer' then
+            ex.count = count
+            return false
+        end
+        local w =  v < 0 and 5
+                or v < 256 and 1
+                or v < 65536 and 2
+                or v < 16777216 and 3
+                or v < 4294967296 and 4
+                or 5
+        if w > width then
+            width = w
+        end
+        oldSize = oldSize + (v >= 0 and v < 10 and 1 or w == 5 and 9 or w + 1)
+        if interrupt then
+            count = count + 1
+            if count >= InterruptStep then
+                count = 0
+                ex.count = 0
+                interrupt()
+            end
+        end
+    end
+    ex.count = count
+    if 6 + len * (width == 5 and 8 or width) >= oldSize then
+        return false
+    end
+
+    buf[#buf+1] = stringPack('<c1BI4', IntArray, width, len)
+    local formats = IntArrayFormats[width]
+    for i = 1, len, IntArrayBlock do
+        local n = len - i + 1
+        if n > IntArrayBlock then
+            n = IntArrayBlock
+        end
+        local format = formats[n] or ('<' .. stringRep(formats.spec, n))
+        buf[#buf+1] = stringPack(format, table.unpack(value, i, i + n - 1))
+        if interrupt then
+            interrupt()
+        end
+    end
+    return true
+end
 
 local encodeMethods;encodeMethods = {
     ['number'] = function (value, buf)
@@ -261,8 +335,14 @@ local encodeMethods;encodeMethods = {
 
         local myRef = ex.refid
 
-        local allSimpleKey, arrayLen, shapeRefid = peekTable(value, ex)
+        local allSimpleKey, arrayLen, shapeRefid, nkeys = peekTable(value, ex)
         if arrayLen then
+            if  arrayLen == nkeys
+            and arrayLen >= IntArrayBlock
+            and arrayLen <= 0xffffffff
+            and encodeIntArray(value, arrayLen, buf, ex) then
+                return
+            end
             buf[#buf+1] = ArrayB
 
             for i = 1, arrayLen do
@@ -501,6 +581,29 @@ local decodeMethods;decodeMethods = {
     [TableE] = function ()
         return EndSymbol
     end,
+    [IntArray] = function (ex)
+        local width, len, index = stringUnpack('<BI4', ex.str, ex.index)
+        local formats = IntArrayFormats[width]
+        local value = {}
+        ex.ref = ex.ref + 1
+        ex.refMap[ex.ref] = value
+        local interrupt = ex.interrupt
+        for i = 1, len, IntArrayBlock do
+            local n = len - i + 1
+            if n > IntArrayBlock then
+                n = IntArrayBlock
+            end
+            local format = formats[n] or ('<' .. stringRep(formats.spec, n))
+            local chunk = { stringUnpack(format, ex.str, index) }
+            index = chunk[n+1]
+            tableMove(chunk, 1, n, i, value)
+            if interrupt then
+                interrupt()
+            end
+        end
+        ex.index = index
+        return value
+    end,
     [ArrayB] = function (ex)
         local value = {}
         ex.ref = ex.ref + 1
@@ -650,7 +753,7 @@ end
 local M = {}
 
 --- 版本号，中间的版本号变化会导致不兼容（新版本序列化的结果旧版本不可反序列化）
-M.version = '1.3.5'
+M.version = '1.4.0'
 
 -- 将一个Lua值序列化为二进制数据。新版本的序列化结果，旧版本无法反序列化。
 ---@param data Serialization.SupportTypes | nil
