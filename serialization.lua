@@ -63,7 +63,8 @@ local ArraySymbol = { '<ARRAY>' }
 local SepSymbol   = { '<SEP>' }
 local ShapeRefid  = { '<SHAPE>' } -- 形状 trie 末节点的复用 token 标记键（值为 RTableB + refid 的编码）
 local ShapeRef    = { '<REF>' }   -- 形状 trie 末节点的 refid
-local ShapeKeys   = { '<KEYS>' }  -- 形状 trie 末节点的键列表（按编码顺序）
+local ShapeSample = { '<SAMPLE>' } -- 形状 trie 末节点的样本表（用于按需还原键顺序，避免每个形状都建键数组）
+local ShapeKeys   = { '<KEYS>' }  -- 由样本表还原出来的键列表（按编码顺序，惰性生成）
 local ShapeInfo   = { '<INFO>' }  -- 首次实例值区信息：start * 128 + (end - start) * 16 + kn
 local ShapeKinds  = { '<KINDS>' } -- 由 ShapeInfo 推导出的值种类串，false 表示不可按列打包
 
@@ -337,30 +338,6 @@ local function shapeKinds(node, buf)
     return kindsStr or nil
 end
 
---- 校验单个值是否符合列类型（kind 是种类编号）
----@param kind integer
----@param v any
----@return boolean
-local function checkKind(kind, v)
-    if kind == K_I2 then
-        return mathType(v) == 'integer' and v >= 0 and v <= 0xffff
-    elseif kind == K_I1 then
-        return mathType(v) == 'integer' and v >= 0 and v <= 0xff
-    elseif kind == K_I3 then
-        return mathType(v) == 'integer' and v >= 0 and v <= 0xffffff
-    elseif kind == K_I4 then
-        return mathType(v) == 'integer' and v >= 0 and v <= 0xffffffff
-    elseif kind == K_DOUBLE then
-        return mathType(v) == 'float'
-    elseif kind == K_BOOL then
-        return type(v) == 'boolean'
-    elseif kind == K_F32 then
-        return mathType(v) == 'float' and stringUnpack('<f', stringPack('<f', v)) == v
-    else
-        return mathType(v) == 'integer'
-    end
-end
-
 -- 按列打包同形状简易表的行数组：从 from 开始尝试打包连续的同形状行，返回打包的行数（0 表示没打包）
 
 local RowArrayMin = 4
@@ -389,8 +366,22 @@ local function encodeRowArray(value, from, to, buf, ex)
     end
     local rowKeys = node[ShapeKeys]
     local shapeRef = node[ShapeRef]
-    if not rowKeys or not shapeRef then
+    if not shapeRef then
         return 0, true
+    end
+    if not rowKeys then
+        -- 键顺序从样本表恢复（与首次实例编码时的遍历顺序一致），每个形状只做一次
+        local sample = node[ShapeSample]
+        if not sample then
+            return 0, true
+        end
+        rowKeys = {}
+        local n = 0
+        for k in next, sample do
+            n = n + 1
+            rowKeys[n] = k
+        end
+        node[ShapeKeys] = rowKeys
     end
     local nkeys = #rowKeys
     if nkeys < 1 or nkeys > 8 then
@@ -613,6 +604,7 @@ local encodeMethods;encodeMethods = {
 
             local i = 1
             local packable = true
+            local unknownStreak = 0
             while i <= arrayLen do
                 local packed, knownShape = 0, true
                 if packable then
@@ -620,10 +612,17 @@ local encodeMethods;encodeMethods = {
                 end
                 if packed > 0 then
                     i = i + packed
+                    unknownStreak = 0
                 else
                     if knownShape then
                         -- 形状已知但打不了列（值类型不稳定等），这个数组后面不再尝试
                         packable = false
+                    else
+                        -- 连续多行都是新形状，说明这个数组的元素形状各不相同，别再逐行试
+                        unknownStreak = unknownStreak + 1
+                        if unknownStreak >= 4 then
+                            packable = false
+                        end
                     end
                     encode(value[i], buf, ex)
                     i = i + 1
@@ -638,12 +637,10 @@ local encodeMethods;encodeMethods = {
             else
                 buf[#buf+1] = STableB
                 node = ex.shape
-                local keys = {}
                 local kn = 0
                 local i = 1
                 for k in next, value do
                     kn = kn + 1
-                    keys[kn] = k
                     if k == i then
                         -- 数组部分
                         i = i + 1
@@ -665,10 +662,10 @@ local encodeMethods;encodeMethods = {
                 local refBuf = {}
                 encode(myRef, refBuf, ex)
                 node[ShapeRefid] = RTableB .. tableConcat(refBuf)
-                -- 记下形状信息，供数组按列打包时使用（孤儿形状只多这一次赋值）
+                -- 记下形状信息，供数组按列打包时使用（孤儿形状只多这几次赋值）
                 if kn >= 1 and kn <= 8 then
                     node[ShapeRef] = myRef
-                    node[ShapeKeys] = keys
+                    node[ShapeSample] = value
                     node[ShapeInfo] = #buf * 128 + kn
                 end
             end
