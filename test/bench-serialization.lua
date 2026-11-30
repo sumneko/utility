@@ -42,16 +42,16 @@ end
 local bin = seri.encode(save)
 
 if arg and arg[1] == 'profile' then
-    local samples = {}
+    local counts = {}
     debug.sethook(function()
         local info = debug.getinfo(2, 'Sl')
         local key = string.format('%s:%d', info.short_src, info.currentline or 0)
-        samples[key] = (samples[key] or 0) + 1
+        counts[key] = (counts[key] or 0) + 1
     end, '', 1000)
     seri.encode(save)
     debug.sethook()
     local list = {}
-    for k, v in next, samples do
+    for k, v in next, counts do
         list[#list+1] = { k = k, v = v }
     end
     table.sort(list, function(a, b)

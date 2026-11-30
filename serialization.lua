@@ -12,10 +12,10 @@ local tableMove    = table.move
 local tableUnpack  = table.unpack
 local tablePack    = table.pack
 
-local Number  = 'N' -- 本地编码的数字
+local Number  = 'N' -- 旧版本的本地数字编码（仅用于兼容解码）
 local Double  = 'D' -- 双精度浮点数
 local Float32 = 'f' -- 单精度浮点数（仅当可无损往返时使用）
-local NumZero = 'o'
+local NumZero = 'o' -- 浮点 0.0
 local UInt8   = 'I'
 local UInt16  = 'J'
 local UInt24  = 'O'
@@ -39,9 +39,9 @@ local Str32   = 'Z'
 local True    = 'T'
 local False   = 'F'
 local Nil     = '!'
-local ArrayB  = '[' -- 开始一张数组的定义
-local ArrayE  = ']' -- 结束一张数组的定义
-local IntArray = 'A'
+local ArrayB   = '[' -- 开始一张数组的定义
+local ArrayE   = ']' -- 结束一张数组的定义
+local IntArray = 'A' -- 稠密整数数组
 local TableB  = 'B' -- 开始一张表的定义（废弃，仅用于兼容）
 local TableE  = 'E' -- 结束一张表的定义（废弃，仅用于兼容）
 local MixB    = '{' -- 开始一张混合表的定义
@@ -106,7 +106,6 @@ local encode
 ---@return integer? arrayLen
 ---@return integer? nkeys
 ---@return string? shapeToken 复用已有形状时，整条 RTableB + refid 的编码结果
----@return table? shapeNode 复用已有形状时的 trie 末节点
 local function peekTable(t, ex)
     ---@type integer?
     local maxInteger = #t
@@ -136,7 +135,7 @@ local function peekTable(t, ex)
             if interrupt then
                 ex.count = count + seen
             end
-            return true, nil, nil, cached[ShapeRefid], cached
+            return true, nil, nil, cached[ShapeRefid]
         end
     end
     if maxInteger > 0 then
@@ -215,12 +214,13 @@ local function peekTable(t, ex)
     end
     -- 允许一定程度上的稀疏，毕竟稀疏的部分只占一个字节
     if maxInteger and nkeys * 4 >= maxInteger then
-        return allSimpleKey, maxInteger, nkeys, shapeToken, node
+        return allSimpleKey, maxInteger, nkeys, shapeToken
     end
-    return allSimpleKey, nil, nil, shapeToken, node
+    return allSimpleKey, nil, nil, shapeToken
 end
 
 local UInt8Byte = stringByte(UInt8)
+local RowArrayByte = stringByte(RowArray)
 local IntArrayBlock = 256
 local IntArrayFormats = {}
 for width, spec in ipairs { 'I1', 'I2', 'I3', 'I4', 'i8' } do
@@ -284,7 +284,7 @@ local function encodeIntArray(value, len, buf, ex)
             n = IntArrayBlock
         end
         local format = formats[n] or ('<' .. stringRep(formats.spec, n))
-        buf[#buf+1] = stringPack(format, table.unpack(value, i, i + n - 1))
+        buf[#buf+1] = stringPack(format, tableUnpack(value, i, i + n - 1))
         if interrupt then
             interrupt()
         end
@@ -292,10 +292,10 @@ local function encodeIntArray(value, len, buf, ex)
     return true
 end
 
+-- 按列打包同形状简易表的行数组：形状已知、值全是标量且类型可放宽、行表未被别处引用时才启用
+
 -- 列类型码 → pack 片段（1..4 = I1..I4, 5 = i8, 6 = f, 7 = d, 8 = bool 用 I1 存 0/1）
 local ColumnSpecs = { 'I1', 'I2', 'I3', 'I4', 'i8', 'f', 'd', 'I1' }
-
--- 同形状简易表数组的按列打包：形状已知、值全是标量且类型稳定、行表未被别处引用时才启用
 
 -- 列格式缓存：列类型 + 块大小 → pack 格式
 local ColumnFormats = {}
@@ -338,8 +338,7 @@ local function shapeKinds(node, buf)
     return kindsStr or nil
 end
 
--- 按列打包同形状简易表的行数组：从 from 开始尝试打包连续的同形状行，返回打包的行数（0 表示没打包）
-
+-- 按列打包的尝试从数组第 from 行开始，返回打包（或顺手编码）的行数，0 表示这次没处理
 local RowArrayMin = 4
 
 ---@param value table
@@ -410,7 +409,7 @@ local function encodeRowArray(value, from, to, buf, ex)
 
     -- 顺序校验，直到遇到不符合的行（前面符合的部分照常按列打包）
     local refMap = ex.refMap
-    local interrupt, count2 = ex.interrupt, ex.count
+    local interrupt, count = ex.interrupt, ex.count
     local columns = {}
     for c = 1, nkeys do
         columns[c] = {}
@@ -422,11 +421,11 @@ local function encodeRowArray(value, from, to, buf, ex)
             break
         end
         -- 形状一致：键的数量相同（缺键会在下面取值为 nil 时被否掉，多键会被这里否掉）
-        local count = 0
+        local keyCount = 0
         for _ in next, row do
-            count = count + 1
+            keyCount = keyCount + 1
         end
-        if count ~= nkeys then
+        if keyCount ~= nkeys then
             break
         end
         local ok = true
@@ -469,16 +468,16 @@ local function encodeRowArray(value, from, to, buf, ex)
         end
         last = i
         if interrupt then
-            count2 = count2 + 1
-            if count2 >= InterruptStep then
-                count2 = 0
+            count = count + 1
+            if count >= InterruptStep then
+                count = 0
                 ex.count = 0
                 interrupt()
             end
         end
     end
     if interrupt then
-        ex.count = count2
+        ex.count = count
     end
 
     local len = last - from + 1
@@ -592,7 +591,7 @@ local encodeMethods;encodeMethods = {
 
         local myRef = ex.refid
 
-        local allSimpleKey, arrayLen, nkeys, shapeToken, shapeNode = peekTable(value, ex)
+        local allSimpleKey, arrayLen, nkeys, shapeToken = peekTable(value, ex)
         if arrayLen then
             if  arrayLen == nkeys
             and arrayLen >= IntArrayBlock
@@ -951,11 +950,10 @@ local decodeMethods;decodeMethods = {
         ex.ref = ex.ref + 1
         ex.refMap[ex.ref] = value
         local i = 0
-        local rowArrayByte = stringByte(RowArray)
         while true do
             -- 按列打包的连续行，一次解出一段并展开进数组
             local by = stringByte(ex.str, ex.index)
-            if by == rowArrayByte then
+            if by == RowArrayByte then
                 ex.index = ex.index + 1
                 local rows = decodeMethods[RowArray](ex)
                 for j = 1, #rows do
@@ -1052,13 +1050,19 @@ local decodeMethods;decodeMethods = {
         local str = ex.str
 
         -- 逐列解出；块大小与编码端一致
+        local interrupt = ex.interrupt
         local columns = {}
+        local boolPos
         for c = 1, nkeys do
             local code = stringByte(codesStr, c)
             local spec = ColumnSpecs[code]
             local formats = ColumnFormats[spec]
             local size = SpecSize[spec]
             local column = {}
+            if code == 8 then
+                boolPos = boolPos or {}
+                boolPos[#boolPos+1] = c
+            end
             for i = 1, count, IntArrayBlock do
                 local n = count - i + 1
                 if n > IntArrayBlock then
@@ -1070,22 +1074,15 @@ local decodeMethods;decodeMethods = {
                 for k = 1, n do
                     column[i + k - 1] = packing[k]
                 end
-                if ex.interrupt then
-                    ex.interrupt()
+                if interrupt then
+                    interrupt()
                 end
             end
             columns[c] = column
         end
         ex.index = index
 
-        local interrupt, count2 = ex.interrupt, 0
-        local boolPos
-        for c = 1, nkeys do
-            if stringByte(codesStr, c) == 8 then
-                boolPos = boolPos or {}
-                boolPos[#boolPos+1] = c
-            end
-        end
+        local interruptCount = 0
         for i = 1, count do
             local row = {}
             ex.ref = ex.ref + 1
@@ -1101,9 +1098,9 @@ local decodeMethods;decodeMethods = {
             end
             value[i] = row
             if interrupt then
-                count2 = count2 + 1
-                if count2 >= InterruptStep then
-                    count2 = 0
+                interruptCount = interruptCount + 1
+                if interruptCount >= InterruptStep then
+                    interruptCount = 0
                     interrupt()
                 end
             end
