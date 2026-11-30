@@ -1,12 +1,13 @@
 -- 可中断序列化/反序列化（协程分帧）测试
 local seri = require 'serialization'
+local util = require 'utility'
 local samples = dofile 'test/save-sample.lua'
 
 local save = samples.build()
 local binRef = seri.encode(save)
 
 print('encode 字节一致：', seri.encode(save) == seri.encode(save, nil, nil, function() end))
-print('decode 结果一致：', seri.encode(seri.decode(binRef, nil, function() end)) == binRef)
+print('decode 结果一致：', util.equal(save, seri.decode(binRef, nil, function() end)))
 
 local function benchOnce(name, f, times)
     local best = math.huge
@@ -105,7 +106,7 @@ assert(bin == binRef, '分帧 encode 输出与一次性不一致')
 local copy = runFramed('decode', function(interrupt)
     return seri.decode(binRef, nil, interrupt)
 end)
-assert(seri.encode(copy) == binRef, '分帧 decode 结果不一致')
+assert(util.equal(save, copy), '分帧 decode 结果不一致')
 
 -- 大单表：验证 peekTable 与表构建的分帧
 do
