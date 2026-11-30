@@ -1,4 +1,6 @@
 -- 游戏存档序列化性能基准
+-- 对比两次测试时，请各自启动独立的 Lua 进程，不要在同一进程内连续跑两组。
+-- 后跑的一组可能受 Lua 运行时或 CPU 缓存预热影响，结果偏快。
 local seri = require 'serialization'
 local util = require 'utility'
 

@@ -172,6 +172,14 @@ do
     local legacy = assert(seri.decode('[123]'))
     assert(legacy[1] == 1 and legacy[2] == 2 and legacy[3] == 3)
 
+    local old = assert(seri.decode('[BVx1EN' .. string.pack('<n', 1.25)
+        .. '<Va|1P34' .. string.char(1, 2, 3, 4, 5) .. 'R4>39]'))
+    assert(old[1].x == 1 and math.type(old[2]) == 'float' and old[2] == 1.25)
+    for i = 3, 7 do
+        assert(old[i].a == i - 2)
+    end
+    assert(old[8] == old[4] and old[9].a == 9)
+
     for _, sample in ipairs {
         { 17, 1 }, { 256, 2 }, { 65536, 3 }, { 1 << 24, 4 }, { math.mininteger, 5 },
     } do

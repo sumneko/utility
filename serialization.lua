@@ -61,7 +61,7 @@ local InterruptStep = 1024 -- 每编码这么多个值检查一次中断
 local EndSymbol   = { '<END>' }
 local ArraySymbol = { '<ARRAY>' }
 local SepSymbol   = { '<SEP>' }
-local ShapeRefid  = { '<SHAPE>' } -- 形状 trie 末节点的复用 token 标记键（值为 RTableB + refid 的编码）
+local ShapeRefid  = { '<SHAPE>' } -- 首次定义的 refid；复用后缓存 RTableB token
 local ShapeRef    = { '<REF>' }   -- 形状 trie 末节点的 refid
 local ShapeSample = { '<SAMPLE>' } -- 形状 trie 末节点的样本表（用于按需还原键顺序，避免每个形状都建键数组）
 local ShapeKeys   = { '<KEYS>' }   -- 由样本表还原出来的键列表（按编码顺序，惰性生成）
@@ -90,7 +90,7 @@ local encode
 ---@return boolean allSimpleKey
 ---@return integer? arrayLen
 ---@return integer? nkeys
----@return string? shapeToken 复用已有形状时，整条 RTableB + refid 的编码结果
+---@return table? shapeNode 复用已有形状时返回其 trie 末节点
 local function peekTable(t, ex)
     ---@type integer?
     local maxInteger = #t
@@ -100,7 +100,7 @@ local function peekTable(t, ex)
     local count = ex.count
     -- 顺手走一遍 structure 前缀树，省掉简易表之后的一次重复遍历
     local node = maxInteger == 0 and ex.shape or nil
-    local shapeToken
+    local shapeNode
     if node then
         local cached, seen = node, 0
         for k in next, t do
@@ -120,7 +120,7 @@ local function peekTable(t, ex)
             if interrupt then
                 ex.count = count + seen
             end
-            return true, nil, nil, cached[ShapeRefid]
+            return true, nil, nil, cached
         end
     end
     if maxInteger > 0 then
@@ -195,21 +195,31 @@ local function peekTable(t, ex)
     end
     ex.count = count
     if node then
-        shapeToken = node[ShapeRefid]
+        shapeNode = node[ShapeRefid] and node
     end
     -- 允许一定程度上的稀疏，毕竟稀疏的部分只占一个字节
     if maxInteger and nkeys * 4 >= maxInteger then
-        return allSimpleKey, maxInteger, nkeys, shapeToken
+        return allSimpleKey, maxInteger, nkeys, shapeNode
     end
-    return allSimpleKey, nil, nil, shapeToken
+    return allSimpleKey, nil, nil, shapeNode
 end
 
 local UInt8Byte = stringByte(UInt8)
 local RowArrayByte = stringByte(RowArray)
 local IntArrayBlock = 256
 local IntArrayFormats = {}
-for width, spec in ipairs { 'I1', 'I2', 'I3', 'I4', 'i8' } do
-    IntArrayFormats[width] = { [IntArrayBlock] = '<' .. stringRep(spec, IntArrayBlock), spec = spec }
+local ColumnFormats = {}
+local function packFormat(formats, n)
+    local format = '<' .. stringRep(formats.spec, n)
+    formats[n] = format
+    return format
+end
+for width, spec in ipairs { 'I1', 'I2', 'I3', 'I4', 'i8', 'f', 'd' } do
+    local formats = { [IntArrayBlock] = '<' .. stringRep(spec, IntArrayBlock), spec = spec }
+    if width <= 5 then
+        IntArrayFormats[width] = formats
+    end
+    ColumnFormats[spec] = formats
 end
 
 local function encodeIntArray(value, len, buf, ex)
@@ -268,7 +278,7 @@ local function encodeIntArray(value, len, buf, ex)
         if n > IntArrayBlock then
             n = IntArrayBlock
         end
-        local format = formats[n] or ('<' .. stringRep(formats.spec, n))
+        local format = formats[n] or packFormat(formats, n)
         buf[#buf+1] = stringPack(format, tableUnpack(value, i, i + n - 1))
         if interrupt then
             interrupt()
@@ -281,12 +291,6 @@ end
 
 -- 列类型码 → pack 片段（1..4 = I1..I4, 5 = i8, 6 = f, 7 = d, 8 = bool 用 I1 存 0/1）
 local ColumnSpecs = { 'I1', 'I2', 'I3', 'I4', 'i8', 'f', 'd', 'I1' }
-
--- 列格式缓存：列类型 + 块大小 → pack 格式
-local ColumnFormats = {}
-for _, spec in ipairs { 'I1', 'I2', 'I3', 'I4', 'i8', 'f', 'd' } do
-    ColumnFormats[spec] = { [IntArrayBlock] = '<' .. stringRep(spec, IntArrayBlock), spec = spec }
-end
 
 -- 解码建行：用带键的构造器（表会按记录数预留 hash 空间），比逐键赋值少掉 rehash
 local function fillRows1(target, offset, keys, cols, ex, i0, i1)
@@ -514,24 +518,7 @@ local function encodeRowArray(value, from, to, buf, ex)
         return 0, true
     end
 
-    -- 每列：1 = 整数（宽度随值域放宽），2 = 浮点，3 = 布尔，4 = 只能逐行编码
-    local family, widths = {}, {}
-    for c = 1, nkeys do
-        local code = stringByte(kindsStr, c)
-        if code == 8 then
-            family[c] = 3
-            widths[c] = 8
-        elseif code == 9 then
-            family[c] = 4
-            widths[c] = 9
-        elseif code == 6 or code == 7 then
-            family[c] = 2
-            widths[c] = code
-        else
-            family[c] = 1
-            widths[c] = code
-        end
-    end
+    local widths = { stringByte(kindsStr, 1, nkeys) }
 
     -- 键 → 列下标；顺手把校验和取值合并成一遍遍历
     local keyIndex = node[ShapeKeyIndex]
@@ -567,11 +554,10 @@ local function encodeRowArray(value, from, to, buf, ex)
                 break
             end
             seen = seen + 1
-            local fam = family[c]
-            if fam == 1 then
+            local w = widths[c]
+            if w <= 5 then
                 if mathType(v) == 'integer' then
                     -- 先看当前宽度够不够，不够才往上放宽
-                    local w = widths[c]
                     if w ~= 5 then
                         if v < 0 then
                             widths[c] = 5
@@ -590,19 +576,19 @@ local function encodeRowArray(value, from, to, buf, ex)
                 else
                     ok = false
                 end
-            elseif fam == 2 then
+            elseif w <= 7 then
                 if mathType(v) ~= 'float' then
                     ok = false
-                elseif widths[c] ~= 7 and v ~= 0.0
+                elseif w == 6 and v ~= 0.0
                     and stringUnpack('<f', stringPack('<f', v)) ~= v then
                     widths[c] = 7 -- 放宽成双精度
                 end
-            elseif fam == 3 then
+            elseif w == 8 then
                 if type(v) ~= 'boolean' then
                     ok = false
                 end
             end
-            -- fam == 4：这一列逐行编码，值类型不限
+            -- w == 9：这一列逐行编码，值类型不限
             if not ok then
                 break
             end
@@ -674,7 +660,7 @@ local function encodeRowArray(value, from, to, buf, ex)
                 if n > IntArrayBlock then
                     n = IntArrayBlock
                 end
-                local format = formats[n] or ('<' .. stringRep(spec, n))
+                local format = formats[n] or packFormat(formats, n)
                 buf[#buf+1] = stringPack(format, tableUnpack(column, i, i + n - 1))
                 if interrupt then
                     interrupt()
@@ -747,7 +733,7 @@ local encodeMethods;encodeMethods = {
 
         local myRef = ex.refid
 
-        local allSimpleKey, arrayLen, nkeys, shapeToken = peekTable(value, ex)
+        local allSimpleKey, arrayLen, nkeys, shapeNode = peekTable(value, ex)
         if arrayLen then
             if  arrayLen == nkeys
             and arrayLen >= IntArrayBlock
@@ -786,12 +772,18 @@ local encodeMethods;encodeMethods = {
 
             buf[#buf+1] = ArrayE
         elseif allSimpleKey then
-            local node
-            if shapeToken then
-                buf[#buf+1] = shapeToken
+            if shapeNode then
+                local token = shapeNode[ShapeRefid]
+                if type(token) == 'number' then
+                    local refBuf = { RTableB }
+                    encode(token, refBuf, ex)
+                    token = tableConcat(refBuf)
+                    shapeNode[ShapeRefid] = token
+                end
+                buf[#buf+1] = token
             else
                 buf[#buf+1] = STableB
-                node = ex.shape
+                local node = ex.shape
                 local kn = 0
                 local i = 1
                 for k in next, value do
@@ -813,10 +805,7 @@ local encodeMethods;encodeMethods = {
                     node = n
                 end
                 buf[#buf+1] = Sep
-                -- 缓存整条 RTableB + refid 的编码，复用形状时直接写一个 slot
-                local refBuf = {}
-                encode(myRef, refBuf, ex)
-                node[ShapeRefid] = RTableB .. tableConcat(refBuf)
+                node[ShapeRefid] = myRef
                 -- 记下形状信息，供数组按列打包时使用（孤儿形状只多这几次赋值）
                 if kn >= 1 and kn <= 8 then
                     node[ShapeRef] = myRef
@@ -902,9 +891,9 @@ function encode(value, buf, ex, disableHook)
                 return
             end
             -- 双精度里绝大多数数值本就来自单精度（引擎侧 float），能无损往返时省 4 字节
-            local packed = stringPack('<f', value)
-            if stringUnpack('<f', packed) == value then
-                buf[#buf+1] = Float32 .. packed
+            local packed = stringPack('<c1f', Float32, value)
+            if stringUnpack('<f', packed, 2) == value then
+                buf[#buf+1] = packed
                 return
             end
             buf[#buf+1] = stringPack('<c1d', Double, value)
@@ -983,7 +972,7 @@ local function decodeRowArray(ex, target, from)
                     if n > IntArrayBlock then
                         n = IntArrayBlock
                     end
-                    local format = formats[n] or ('<' .. stringRep(spec, n))
+                    local format = formats[n] or packFormat(formats, n)
                     local packing = tablePack(stringUnpack(format, str, index))
                     index = index + n * size
                     for k = 1, n do
@@ -1009,19 +998,28 @@ local function decodeRowArray(ex, target, from)
         local code = stringByte(codesStr, c)
         local spec = ColumnSpecs[code]
         local formats = ColumnFormats[spec]
-        local size = SpecSize[spec]
-        local col = {}
-        for i = 1, count, IntArrayBlock do
-            local n = count - i + 1
-            if n > IntArrayBlock then
-                n = IntArrayBlock
-            end
-            local format = formats[n] or ('<' .. stringRep(spec, n))
-            local packing = tablePack(stringUnpack(format, str, index))
-            index = index + n * size
-            tableMove(packing, 1, n, i, col)
+        local col
+        if count <= IntArrayBlock then
+            local format = formats[count] or packFormat(formats, count)
+            col = { stringUnpack(format, str, index) }
+            index = col[count + 1]
             if interrupt then
                 interrupt()
+            end
+        else
+            col = {}
+            for i = 1, count, IntArrayBlock do
+                local n = count - i + 1
+                if n > IntArrayBlock then
+                    n = IntArrayBlock
+                end
+                local format = formats[n] or packFormat(formats, n)
+                local packing = { stringUnpack(format, str, index) }
+                index = packing[n + 1]
+                tableMove(packing, 1, n, i, col)
+                if interrupt then
+                    interrupt()
+                end
             end
         end
         if code == 8 then
@@ -1056,130 +1054,6 @@ local function decodeRowArray(ex, target, from)
 end
 
 local decodeMethods;decodeMethods = {
-    [Number] = function (ex)
-        local value, newIndex = stringUnpack('<n', ex.str, ex.index)
-        ex.index = newIndex
-        return value
-    end,
-    [Double] = function (ex)
-        local value, newIndex = stringUnpack('<d', ex.str, ex.index)
-        ex.index = newIndex
-        return value
-    end,
-    [Float32] = function (ex)
-        local value, newIndex = stringUnpack('<f', ex.str, ex.index)
-        ex.index = newIndex
-        return value
-    end,
-    [UInt8] = function (ex)
-        local value, newIndex = stringUnpack('<I1', ex.str, ex.index)
-        ex.index = newIndex
-        return value
-    end,
-    [UInt16] = function (ex)
-        local value, newIndex = stringUnpack('<I2', ex.str, ex.index)
-        ex.index = newIndex
-        return value
-    end,
-    [UInt24] = function (ex)
-        local value, newIndex = stringUnpack('<I3', ex.str, ex.index)
-        ex.index = newIndex
-        return value
-    end,
-    [UInt32] = function (ex)
-        local value, newIndex = stringUnpack('<I4', ex.str, ex.index)
-        ex.index = newIndex
-        return value
-    end,
-    [Int64] = function (ex)
-        local value, newIndex = stringUnpack('<i8', ex.str, ex.index)
-        ex.index = newIndex
-        return value
-    end,
-    [NumZero] = function ()
-        return 0.0
-    end,
-    [I0] = function ()
-        return 0
-    end,
-    [I1] = function ()
-        return 1
-    end,
-    [I2] = function ()
-        return 2
-    end,
-    [I3] = function ()
-        return 3
-    end,
-    [I4] = function ()
-        return 4
-    end,
-    [I5] = function ()
-        return 5
-    end,
-    [I6] = function ()
-        return 6
-    end,
-    [I7] = function ()
-        return 7
-    end,
-    [I8] = function ()
-        return 8
-    end,
-    [I9] = function ()
-        return 9
-    end,
-    [Char1] = function (ex)
-        local value = stringSub(ex.str, ex.index, ex.index)
-        ex.index = ex.index + 1
-        if #value > RefStrLen then
-            ex.ref = ex.ref + 1
-            ex.refMap[ex.ref] = value
-        end
-        return value
-    end,
-    [Char2] = function (ex)
-        local value = stringSub(ex.str, ex.index, ex.index + 1)
-        ex.index = ex.index + 2
-        if #value > RefStrLen then
-            ex.ref = ex.ref + 1
-            ex.refMap[ex.ref] = value
-        end
-        return value
-    end,
-    [Str8] = function (ex)
-        local value, newIndex = stringUnpack('<s1', ex.str, ex.index)
-        ex.index = newIndex
-        if #value > RefStrLen then
-            ex.ref = ex.ref + 1
-            ex.refMap[ex.ref] = value
-        end
-        return value
-    end,
-    [Str16] = function (ex)
-        local value, newIndex = stringUnpack('<s2', ex.str, ex.index)
-        ex.index = newIndex
-        if #value > RefStrLen then
-            ex.ref = ex.ref + 1
-            ex.refMap[ex.ref] = value
-        end
-        return value
-    end,
-    [Str32] = function (ex)
-        local value, newIndex = stringUnpack('<s4', ex.str, ex.index)
-        ex.index = newIndex
-        if #value > RefStrLen then
-            ex.ref = ex.ref + 1
-            ex.refMap[ex.ref] = value
-        end
-        return value
-    end,
-    [True] = function ()
-        return true
-    end,
-    [False] = function ()
-        return false
-    end,
     [Nil] = function ()
         return nil
     end,
@@ -1213,7 +1087,7 @@ local decodeMethods;decodeMethods = {
             if n > IntArrayBlock then
                 n = IntArrayBlock
             end
-            local format = formats[n] or ('<' .. stringRep(formats.spec, n))
+            local format = formats[n] or packFormat(formats, n)
             local chunk = { stringUnpack(format, ex.str, index) }
             index = chunk[n+1]
             tableMove(chunk, 1, n, i, value)
@@ -1351,6 +1225,37 @@ local decodeMethods;decodeMethods = {
 local decodeByte = {}
 for k, v in next, decodeMethods do
     decodeByte[stringByte(k)] = v
+end
+for tag, format in pairs {
+    [Number] = '<n', [Double] = '<d', [Float32] = '<f', [UInt8] = '<I1',
+    [UInt16] = '<I2', [UInt24] = '<I3', [UInt32] = '<I4', [Int64] = '<i8',
+} do
+    decodeByte[stringByte(tag)] = function (ex)
+        local value, newIndex = stringUnpack(format, ex.str, ex.index)
+        ex.index = newIndex
+        return value
+    end
+end
+for tag, format in pairs { [Str8] = '<s1', [Str16] = '<s2', [Str32] = '<s4' } do
+    decodeByte[stringByte(tag)] = function (ex)
+        local value, newIndex = stringUnpack(format, ex.str, ex.index)
+        ex.index = newIndex
+        if #value > RefStrLen then
+            ex.ref = ex.ref + 1
+            ex.refMap[ex.ref] = value
+        end
+        return value
+    end
+end
+for tag, len in pairs { [Char1] = 1, [Char2] = 2 } do
+    decodeByte[stringByte(tag)] = function (ex)
+        local index = ex.index
+        ex.index = index + len
+        return stringSub(ex.str, index, index + len - 1)
+    end
+end
+for tag, value in pairs { [True] = true, [False] = false, [NumZero] = 0.0 } do
+    decodeByte[stringByte(tag)] = function () return value end
 end
 
 ---@param ex table
