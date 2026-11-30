@@ -88,6 +88,26 @@ local function peekTable(t, ex)
     -- 顺手走一遍 structure 前缀树，省掉简易表之后的一次重复遍历
     local node = maxInteger == 0 and ex.shape or nil
     local shapeRefid
+    if node then
+        local cached, seen = node, 0
+        for k in next, t do
+            cached = cached[k]
+            if not cached then
+                break
+            end
+            seen = seen + 1
+            if interrupt and count + seen >= InterruptStep then
+                cached = nil
+                break
+            end
+        end
+        if cached and cached[ShapeRefid] then
+            if interrupt then
+                ex.count = count + seen
+            end
+            return true, nil, cached[ShapeRefid], seen
+        end
+    end
     if maxInteger > 0 then
         local i = 1
         for k in next, t do
