@@ -58,7 +58,7 @@ local InterruptStep = 1024 -- 每编码这么多个值检查一次中断
 local EndSymbol   = { '<END>' }
 local ArraySymbol = { '<ARRAY>' }
 local SepSymbol   = { '<SEP>' }
-local ShapeRefid  = { '<SHAPE>' } -- 形状 trie 末节点的 refid 标记键
+local ShapeRefid  = { '<SHAPE>' } -- 形状 trie 末节点的复用 token 标记键（值为 RTableB + refid 的编码）
 
 local SmallInt = { I0, I1, I2, I3, I4, I5, I6, I7, I8, I9 } -- 0~9 整数编码结果
 
@@ -76,7 +76,7 @@ local encode
 ---@return boolean allSimpleKey
 ---@return integer? arrayLen
 ---@return integer? nkeys
----@return integer? shapeRefid
+---@return string? shapeToken 复用已有形状时，整条 RTableB + refid 的编码结果
 local function peekTable(t, ex)
     ---@type integer?
     local maxInteger = #t
@@ -86,7 +86,7 @@ local function peekTable(t, ex)
     local count = ex.count
     -- 顺手走一遍 structure 前缀树，省掉简易表之后的一次重复遍历
     local node = maxInteger == 0 and ex.shape or nil
-    local shapeRefid
+    local shapeToken
     if node then
         local cached, seen = node, 0
         for k in next, t do
@@ -181,13 +181,13 @@ local function peekTable(t, ex)
     end
     ex.count = count
     if node then
-        shapeRefid = node[ShapeRefid]
+        shapeToken = node[ShapeRefid]
     end
     -- 允许一定程度上的稀疏，毕竟稀疏的部分只占一个字节
     if maxInteger and nkeys * 4 >= maxInteger then
-        return allSimpleKey, maxInteger, nkeys, shapeRefid
+        return allSimpleKey, maxInteger, nkeys, shapeToken
     end
-    return allSimpleKey, nil, nil, shapeRefid
+    return allSimpleKey, nil, nil, shapeToken
 end
 
 local UInt8Byte = stringByte(UInt8)
@@ -263,49 +263,13 @@ local function encodeIntArray(value, len, buf, ex)
 end
 
 local encodeMethods;encodeMethods = {
-    ['number'] = function (value, buf)
-        if mathType(value) == 'integer' then
-            if value >= 0 then
-                if value < 10 then
-                    buf[#buf+1] = SmallInt[value + 1]
-                    return
-                end
-                if value < (1 << 8) then
-                    buf[#buf+1] = stringChar(UInt8Byte, value)
-                    return
-                elseif value < (1 << 16) then
-                    buf[#buf+1] = stringPack('<c1I2', UInt16, value)
-                    return
-                elseif value < (1 << 24) then
-                    buf[#buf+1] = stringPack('<c1I3', UInt24, value)
-                    return
-                elseif value < (1 << 32) then
-                    buf[#buf+1] = stringPack('<c1I4', UInt32, value)
-                    return
-                end
-            end
-            buf[#buf+1] = stringPack('<c1i8', Int64, value)
-        else
-            if value == 0.0 then
-                buf[#buf+1] = NumZero
-                return
-            end
-            -- 双精度里绝大多数数值本就来自单精度（引擎侧 float），能无损往返时省 4 字节
-            local packed = stringPack('<f', value)
-            if stringUnpack('<f', packed) == value then
-                buf[#buf+1] = Float32 .. packed
-                return
-            end
-            buf[#buf+1] = stringPack('<c1d', Double, value)
-        end
-    end,
     ['string'] = function (value, buf, ex)
         local len = #value
         if len > RefStrLen then
             local ref = ex.refMap[value]
             if ref then
                 buf[#buf+1] = Ref
-                encodeMethods['number'](ref, buf)
+                encode(ref, buf, ex)
                 return
             end
         end
@@ -341,7 +305,7 @@ local encodeMethods;encodeMethods = {
         local ref = ex.refMap[value]
         if ref then
             buf[#buf+1] = Ref
-            encodeMethods['number'](ref, buf)
+            encode(ref, buf, ex)
             return
         end
 
@@ -360,7 +324,7 @@ local encodeMethods;encodeMethods = {
 
         local myRef = ex.refid
 
-        local allSimpleKey, arrayLen, nkeys, shapeRefid = peekTable(value, ex)
+        local allSimpleKey, arrayLen, nkeys, shapeToken = peekTable(value, ex)
         if arrayLen then
             if  arrayLen == nkeys
             and arrayLen >= IntArrayBlock
@@ -376,9 +340,8 @@ local encodeMethods;encodeMethods = {
 
             buf[#buf+1] = ArrayE
         elseif allSimpleKey then
-            if shapeRefid then
-                buf[#buf+1] = RTableB
-                encode(shapeRefid, buf, ex)
+            if shapeToken then
+                buf[#buf+1] = shapeToken
             else
                 buf[#buf+1] = STableB
                 local node = ex.shape
@@ -401,7 +364,10 @@ local encodeMethods;encodeMethods = {
                     node = n
                 end
                 buf[#buf+1] = Sep
-                node[ShapeRefid] = myRef
+                -- 缓存整条 RTableB + refid 的编码，复用形状时直接写一个 slot
+                local refBuf = {}
+                encode(myRef, refBuf, ex)
+                node[ShapeRefid] = RTableB .. tableConcat(refBuf)
             end
 
             for _, v in next, value do
@@ -443,6 +409,53 @@ function encode(value, buf, ex, disableHook)
         else
             ex.count = c
         end
+    end
+    -- 数字是最常见的类型，内联处理，避免 type() 分发和方法调用
+    local mt = mathType(value)
+    if mt then
+        if mt == 'integer' then
+            if value >= 0 then
+                if value < 10 then
+                    buf[#buf+1] = SmallInt[value + 1]
+                    return
+                end
+                if value < (1 << 16) then
+                    -- 16 位以内的整数（id、等级、数量等）重复度很高，缓存打包结果省掉重复 pack
+                    local cache = ex.numCache
+                    local s = cache[value]
+                    if not s then
+                        if value < (1 << 8) then
+                            s = stringChar(UInt8Byte, value)
+                        else
+                            s = stringPack('<c1I2', UInt16, value)
+                        end
+                        cache[value] = s
+                    end
+                    buf[#buf+1] = s
+                    return
+                elseif value < (1 << 24) then
+                    buf[#buf+1] = stringPack('<c1I3', UInt24, value)
+                    return
+                elseif value < (1 << 32) then
+                    buf[#buf+1] = stringPack('<c1I4', UInt32, value)
+                    return
+                end
+            end
+            buf[#buf+1] = stringPack('<c1i8', Int64, value)
+        else
+            if value == 0.0 then
+                buf[#buf+1] = NumZero
+                return
+            end
+            -- 双精度里绝大多数数值本就来自单精度（引擎侧 float），能无损往返时省 4 字节
+            local packed = stringPack('<f', value)
+            if stringUnpack('<f', packed) == value then
+                buf[#buf+1] = Float32 .. packed
+                return
+            end
+            buf[#buf+1] = stringPack('<c1d', Double, value)
+        end
+        return
     end
     local tp = type(value)
     local f = encodeMethods[tp]
@@ -796,6 +809,7 @@ function M.encode(data, hook, ignoreUnknownType, interrupt)
         refid = 0,
         refMap = {},
         shape = {},
+        numCache = {},
         hook = hook,
         ignoreUnknownType = ignoreUnknownType,
         interrupt = interrupt,
