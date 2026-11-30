@@ -67,6 +67,7 @@ local ShapeSample = { '<SAMPLE>' } -- 形状 trie 末节点的样本表（用于
 local ShapeKeys   = { '<KEYS>' }  -- 由样本表还原出来的键列表（按编码顺序，惰性生成）
 local ShapeInfo   = { '<INFO>' }  -- 首次实例值区信息：start * 128 + (end - start) * 16 + kn
 local ShapeKinds  = { '<KINDS>' } -- 由 ShapeInfo 推导出的值种类串，false 表示不可按列打包
+local ShapeKeyIndex = { '<KEYIDX>' } -- 键 → 列下标（按列打包时用）
 
 local SmallInt = { I0, I1, I2, I3, I4, I5, I6, I7, I8, I9 } -- 0~9 整数编码结果
 
@@ -408,6 +409,16 @@ local function encodeRowArray(value, from, to, buf, ex)
         end
     end
 
+    -- 键 → 列下标；顺手把校验和取值合并成一遍遍历
+    local keyIndex = node[ShapeKeyIndex]
+    if not keyIndex then
+        keyIndex = {}
+        for c = 1, nkeys do
+            keyIndex[rowKeys[c]] = c
+        end
+        node[ShapeKeyIndex] = keyIndex
+    end
+
     -- 顺序校验，直到遇到不符合的行（前面符合的部分照常按列打包）
     local refMap = ex.refMap
     local interrupt, count = ex.interrupt, ex.count
@@ -421,17 +432,17 @@ local function encodeRowArray(value, from, to, buf, ex)
         if type(row) ~= 'table' or refMap[row] then
             break
         end
-        -- 形状一致：键的数量相同（缺键会在下面取值为 nil 时被否掉，多键会被这里否掉）
-        local keyCount = 0
-        for _ in next, row do
-            keyCount = keyCount + 1
-        end
-        if keyCount ~= nkeys then
-            break
-        end
         local ok = true
-        for c = 1, nkeys do
-            local v = row[rowKeys[c]]
+        local seen = 0
+        local slot = i - from + 1
+        for k, v in next, row do
+            local c = keyIndex[k]
+            if not c then
+                -- 多出来的键说明形状不同
+                ok = false
+                break
+            end
+            seen = seen + 1
             local fam = family[c]
             if fam == 1 then
                 if mathType(v) == 'integer' then
@@ -462,9 +473,10 @@ local function encodeRowArray(value, from, to, buf, ex)
             if not ok then
                 break
             end
-            columns[c][i - from + 1] = v
+            columns[c][slot] = v
         end
-        if not ok then
+        -- 少键（没遍历满）同样算形状不同
+        if not ok or seen ~= nkeys then
             break
         end
         last = i
@@ -1049,21 +1061,28 @@ local decodeMethods;decodeMethods = {
         ex.index = ex.index + nkeys
         local index = ex.index
         local str = ex.str
-
-        -- 逐列解出；块大小与编码端一致
         local interrupt = ex.interrupt
-        local columns = {}
-        local boolPos
+
+        -- 先把行都建出来，列数据直接写进行里，省掉一次全量拷贝
+        for i = 1, count do
+            local row = {}
+            ex.ref = ex.ref + 1
+            ex.refMap[ex.ref] = row
+            value[i] = row
+        end
+
+        local boolKeys
         for c = 1, nkeys do
             local code = stringByte(codesStr, c)
             local spec = ColumnSpecs[code]
             local formats = ColumnFormats[spec]
             local size = SpecSize[spec]
-            local column = {}
+            local key = keys[c]
             if code == 8 then
-                boolPos = boolPos or {}
-                boolPos[#boolPos+1] = c
+                boolKeys = boolKeys or {}
+                boolKeys[#boolKeys+1] = key
             end
+            -- 块大小与编码端一致
             for i = 1, count, IntArrayBlock do
                 local n = count - i + 1
                 if n > IntArrayBlock then
@@ -1073,36 +1092,21 @@ local decodeMethods;decodeMethods = {
                 local packing = tablePack(stringUnpack(format, str, index))
                 index = index + n * size
                 for k = 1, n do
-                    column[i + k - 1] = packing[k]
+                    value[i + k - 1][key] = packing[k]
                 end
                 if interrupt then
                     interrupt()
                 end
             end
-            columns[c] = column
         end
         ex.index = index
 
-        local interruptCount = 0
-        for i = 1, count do
-            local row = {}
-            ex.ref = ex.ref + 1
-            ex.refMap[ex.ref] = row
-            for c = 1, nkeys do
-                row[keys[c]] = columns[c][i]
-            end
-            if boolPos then
-                for b = 1, #boolPos do
-                    local k = keys[boolPos[b]]
-                    row[k] = row[k] == 1
-                end
-            end
-            value[i] = row
-            if interrupt then
-                interruptCount = interruptCount + 1
-                if interruptCount >= InterruptStep then
-                    interruptCount = 0
-                    interrupt()
+        if boolKeys then
+            for i = 1, count do
+                local row = value[i]
+                for b = 1, #boolKeys do
+                    local key = boolKeys[b]
+                    row[key] = row[key] == 1
                 end
             end
         end
