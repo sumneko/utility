@@ -69,36 +69,72 @@ local encode
 ---@return integer? arrayLen
 local function peekTable(t, ex)
     ---@type integer?
-    local maxInteger = 0
+    local maxInteger = #t
     local arrayLen
     local nkeys = 0
     local allSimpleKey = true
     local interrupt = ex.interrupt
     local count = ex.count
-    for k in next, t do
-        nkeys = nkeys + 1
-        local tp = type(k)
-        if tp == 'number' then
-            if mathType(k) == 'integer' and k > 0 then
-                if maxInteger and k > maxInteger then
-                    maxInteger = k --[[@as integer]]
-                end
+    if maxInteger > 0 then
+        local i = 1
+        for k in next, t do
+            nkeys = nkeys + 1
+            if k == i then
+                -- 恰好是数组部分？
+                i = i + 1
             else
-                -- 负整数 / 0 / 浮点 key 不能进入数组形态
-                maxInteger = nil
+                local mt = mathType(k)
+                if mt then
+                    if mt == 'integer' and k > 0 then
+                        if maxInteger and k > maxInteger then
+                            maxInteger = k --[[@as integer]]
+                        end
+                    else
+                        -- 负整数 / 0 / 浮点 key 不能进入数组形态
+                        maxInteger = nil
+                    end
+                elseif type(k) == 'string' then
+                    maxInteger = nil
+                else
+                    maxInteger = nil
+                    allSimpleKey = false
+                end
             end
-        elseif tp == 'string' then
-            maxInteger = nil
-        else
-            maxInteger = nil
-            allSimpleKey = false
+            if interrupt then
+                count = count + 1
+                if count >= InterruptStep then
+                    count = 0
+                    ex.count = 0
+                    interrupt()
+                end
+            end
         end
-        if interrupt then
-            count = count + 1
-            if count >= InterruptStep then
-                count = 0
-                ex.count = 0
-                interrupt()
+    else
+        for k in next, t do
+            nkeys = nkeys + 1
+            local tp = type(k)
+            if tp == 'number' then
+                if mathType(k) == 'integer' and k > 0 then
+                    if maxInteger and k > maxInteger then
+                        maxInteger = k --[[@as integer]]
+                    end
+                else
+                    -- 负整数 / 0 / 浮点 key 不能进入数组形态
+                    maxInteger = nil
+                end
+            elseif tp == 'string' then
+                maxInteger = nil
+            else
+                maxInteger = nil
+                allSimpleKey = false
+            end
+            if interrupt then
+                count = count + 1
+                if count >= InterruptStep then
+                    count = 0
+                    ex.count = 0
+                    interrupt()
+                end
             end
         end
     end
