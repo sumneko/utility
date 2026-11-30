@@ -65,19 +65,18 @@ local encode
 
 ---@param t table
 ---@param ex table
----@return any[] keys
 ---@return boolean allSimpleKey
 ---@return integer? arrayLen
 local function peekTable(t, ex)
     ---@type integer?
     local maxInteger = 0
     local arrayLen
-    local keys = {}
+    local nkeys = 0
     local allSimpleKey = true
     local interrupt = ex.interrupt
     local count = ex.count
     for k in next, t do
-        keys[#keys+1] = k
+        nkeys = nkeys + 1
         local tp = type(k)
         if tp == 'number' then
             if mathType(k) == 'integer' and k > 0 then
@@ -105,10 +104,10 @@ local function peekTable(t, ex)
     end
     ex.count = count
     -- 允许一定程度上的稀疏，毕竟稀疏的部分只占一个字节
-    if maxInteger and #keys * 4 >= maxInteger then
+    if maxInteger and nkeys * 4 >= maxInteger then
         arrayLen = maxInteger
     end
-    return keys, allSimpleKey, arrayLen
+    return allSimpleKey, arrayLen
 end
 
 local encodeMethods;encodeMethods = {
@@ -254,7 +253,7 @@ local encodeMethods;encodeMethods = {
 
         local myRef = ex.refid
 
-        local keys, allSimpleKey, arrayLen = peekTable(value, ex)
+        local allSimpleKey, arrayLen = peekTable(value, ex)
         if arrayLen then
             buf[#buf+1] = ArrayB
 
@@ -266,9 +265,7 @@ local encodeMethods;encodeMethods = {
         elseif allSimpleKey then
             local keyBuf = {}
             local i = 1
-            for n = 1, #keys do
-                local k = keys[n]
-
+            for k in next, value do
                 if k == i then
                     -- 数组部分
                     i = i + 1
@@ -290,18 +287,14 @@ local encodeMethods;encodeMethods = {
                 buf[#buf+1] = Sep
             end
 
-            for n = 1, #keys do
-                local k = keys[n]
-                local v = value[k]
+            for _, v in next, value do
                 encode(v, buf, ex)
             end
         else
             buf[#buf+1] = MixB
 
             local i = 1
-            for n = 1, #keys do
-                local k = keys[n]
-                local v = value[k]
+            for k, v in next, value do
                 if k == i then
                     -- 数组部分
                     i = i + 1
