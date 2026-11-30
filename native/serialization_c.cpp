@@ -1178,6 +1178,14 @@ private:
     }
 
     void decodeIntArray() {
+        int topIn = lua_gettop(L);
+        decodeIntArrayBody();
+        if (lua_gettop(L) != topIn + 1) {
+            luaL_error(L, "内部错误：decodeIntArray 栈不平衡 %d -> %d", topIn, lua_gettop(L));
+        }
+    }
+
+    void decodeIntArrayBody() {
         int width = static_cast<int>(readLE(1));
         lua_Integer len = safeCount(static_cast<lua_Integer>(readLE(4)), "intarray");
         lua_createtable(L, static_cast<int>(len), 0);
@@ -1197,6 +1205,14 @@ private:
     }
 
     void decodeArray() {
+        int topIn = lua_gettop(L);
+        decodeArrayBody();
+        if (lua_gettop(L) != topIn + 1) {
+            luaL_error(L, "内部错误：decodeArray 栈不平衡 %d -> %d", topIn, lua_gettop(L));
+        }
+    }
+
+    void decodeArrayBody() {
         lua_createtable(L, 0, 0);
         registerRef();
         int tableIdx = lua_gettop(L);
@@ -1229,6 +1245,15 @@ private:
     }
 
     lua_Integer decodeRowArray(int targetIdx, lua_Integer from) {
+        int topIn = lua_gettop(L);
+        lua_Integer ret = decodeRowArrayBody(targetIdx, from);
+        if (lua_gettop(L) != topIn) {
+            luaL_error(L, "内部错误：decodeRowArray 栈不平衡 %d -> %d", topIn, lua_gettop(L));
+        }
+        return ret;
+    }
+
+    lua_Integer decodeRowArrayBody(int targetIdx, lua_Integer from) {
         lua_Integer refid = decodeIntegerToken();
         lua_Integer count = safeCount(decodeIntegerToken(), "rowarray");
 #ifdef SERI_TRACE_DEC
@@ -1270,7 +1295,8 @@ private:
                         lua_rawgeti(L, rowsIdx, i + 1);  // row
                         lua_rawgeti(L, keysIdx, c + 1);  // key
                         decodeValue();                   // value
-                        lua_rawset(L, -3);               // row[key] = value
+                        lua_rawset(L, -3);               // row[key] = value（弹出 key/value）
+                        lua_pop(L, 1);                   // 弹出 row
                     }
                 } else {
                     int bytes = columnBytes(code);
@@ -1284,6 +1310,7 @@ private:
                             lua_pushinteger(L, v);
                         }
                         lua_rawset(L, -3);
+                        lua_pop(L, 1); // row
                     }
                 }
             }
@@ -1341,6 +1368,14 @@ private:
     }
 
     void decodeMix() {
+        int topIn = lua_gettop(L);
+        decodeMixBody();
+        if (lua_gettop(L) != topIn + 1) {
+            luaL_error(L, "内部错误：decodeMix 栈不平衡 %d -> %d", topIn, lua_gettop(L));
+        }
+    }
+
+    void decodeMixBody() {
         lua_createtable(L, 0, 0);
         registerRef();
         int tableIdx = lua_gettop(L);
@@ -1365,6 +1400,14 @@ private:
     }
 
     void decodeLegacyTable() {
+        int topIn = lua_gettop(L);
+        decodeLegacyTableBody();
+        if (lua_gettop(L) != topIn + 1) {
+            luaL_error(L, "内部错误：decodeLegacyTable 栈不平衡 %d -> %d", topIn, lua_gettop(L));
+        }
+    }
+
+    void decodeLegacyTableBody() {
         lua_createtable(L, 0, 0);
         registerRef();
         int tableIdx = lua_gettop(L);
@@ -1381,6 +1424,14 @@ private:
     }
 
     void decodeSTable() {
+        int topIn = lua_gettop(L);
+        decodeSTableBody();
+        if (lua_gettop(L) != topIn + 1) {
+            luaL_error(L, "内部错误：decodeSTable 栈不平衡 %d -> %d", topIn, lua_gettop(L));
+        }
+    }
+
+    void decodeSTableBody() {
         lua_createtable(L, 0, 0);
         registerRef();
         int tableIdx = lua_gettop(L);
@@ -1426,6 +1477,14 @@ private:
     }
 
     void decodeRTable() {
+        int topIn = lua_gettop(L);
+        decodeRTableBody();
+        if (lua_gettop(L) != topIn + 1) {
+            luaL_error(L, "内部错误：decodeRTable 栈不平衡 %d -> %d", topIn, lua_gettop(L));
+        }
+    }
+
+    void decodeRTableBody() {
         lua_Integer refid = decodeIntegerToken();
         lua_createtable(L, 0, 0);
         registerRef();
