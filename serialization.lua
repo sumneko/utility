@@ -305,116 +305,116 @@ for _, spec in ipairs { 'I1', 'I2', 'I3', 'I4', 'i8', 'f', 'd' } do
 end
 
 -- 解码建行：用带键的构造器（表会按记录数预留 hash 空间），比逐键赋值少掉 rehash
-local function fillRows1(value, keys, cols, ex, from, last)
+local function fillRows1(target, offset, keys, cols, ex, i0, i1)
     local k1, c1 = keys[1], cols[1]
     local refMap, ref = ex.refMap, ex.ref
-    for i = from, last do
+    for i = i0, i1 do
         local row = { [k1] = c1[i] }
         ref = ref + 1
         refMap[ref] = row
-        value[i] = row
+        target[offset + i] = row
     end
     ex.ref = ref
 end
 
-local function fillRows2(value, keys, cols, ex, from, last)
+local function fillRows2(target, offset, keys, cols, ex, i0, i1)
     local k1, k2 = keys[1], keys[2]
     local c1, c2 = cols[1], cols[2]
     local refMap, ref = ex.refMap, ex.ref
-    for i = from, last do
+    for i = i0, i1 do
         local row = { [k1] = c1[i], [k2] = c2[i] }
         ref = ref + 1
         refMap[ref] = row
-        value[i] = row
+        target[offset + i] = row
     end
     ex.ref = ref
 end
 
-local function fillRows3(value, keys, cols, ex, from, last)
+local function fillRows3(target, offset, keys, cols, ex, i0, i1)
     local k1, k2, k3 = keys[1], keys[2], keys[3]
     local c1, c2, c3 = cols[1], cols[2], cols[3]
     local refMap, ref = ex.refMap, ex.ref
-    for i = from, last do
+    for i = i0, i1 do
         local row = { [k1] = c1[i], [k2] = c2[i], [k3] = c3[i] }
         ref = ref + 1
         refMap[ref] = row
-        value[i] = row
+        target[offset + i] = row
     end
     ex.ref = ref
 end
 
-local function fillRows4(value, keys, cols, ex, from, last)
+local function fillRows4(target, offset, keys, cols, ex, i0, i1)
     local k1, k2, k3, k4 = keys[1], keys[2], keys[3], keys[4]
     local c1, c2, c3, c4 = cols[1], cols[2], cols[3], cols[4]
     local refMap, ref = ex.refMap, ex.ref
-    for i = from, last do
+    for i = i0, i1 do
         local row = { [k1] = c1[i], [k2] = c2[i], [k3] = c3[i], [k4] = c4[i] }
         ref = ref + 1
         refMap[ref] = row
-        value[i] = row
+        target[offset + i] = row
     end
     ex.ref = ref
 end
 
-local function fillRows5(value, keys, cols, ex, from, last)
+local function fillRows5(target, offset, keys, cols, ex, i0, i1)
     local k1, k2, k3, k4, k5 = keys[1], keys[2], keys[3], keys[4], keys[5]
     local c1, c2, c3, c4, c5 = cols[1], cols[2], cols[3], cols[4], cols[5]
     local refMap, ref = ex.refMap, ex.ref
-    for i = from, last do
+    for i = i0, i1 do
         local row = {
             [k1] = c1[i], [k2] = c2[i], [k3] = c3[i], [k4] = c4[i], [k5] = c5[i],
         }
         ref = ref + 1
         refMap[ref] = row
-        value[i] = row
+        target[offset + i] = row
     end
     ex.ref = ref
 end
 
-local function fillRows6(value, keys, cols, ex, from, last)
+local function fillRows6(target, offset, keys, cols, ex, i0, i1)
     local k1, k2, k3, k4, k5, k6 = keys[1], keys[2], keys[3], keys[4], keys[5], keys[6]
     local c1, c2, c3, c4, c5, c6 = cols[1], cols[2], cols[3], cols[4], cols[5], cols[6]
     local refMap, ref = ex.refMap, ex.ref
-    for i = from, last do
+    for i = i0, i1 do
         local row = {
             [k1] = c1[i], [k2] = c2[i], [k3] = c3[i],
             [k4] = c4[i], [k5] = c5[i], [k6] = c6[i],
         }
         ref = ref + 1
         refMap[ref] = row
-        value[i] = row
+        target[offset + i] = row
     end
     ex.ref = ref
 end
 
-local function fillRows7(value, keys, cols, ex, from, last)
+local function fillRows7(target, offset, keys, cols, ex, i0, i1)
     local k1, k2, k3, k4, k5, k6, k7 = keys[1], keys[2], keys[3], keys[4], keys[5], keys[6], keys[7]
     local c1, c2, c3, c4, c5, c6, c7 = cols[1], cols[2], cols[3], cols[4], cols[5], cols[6], cols[7]
     local refMap, ref = ex.refMap, ex.ref
-    for i = from, last do
+    for i = i0, i1 do
         local row = {
             [k1] = c1[i], [k2] = c2[i], [k3] = c3[i], [k4] = c4[i],
             [k5] = c5[i], [k6] = c6[i], [k7] = c7[i],
         }
         ref = ref + 1
         refMap[ref] = row
-        value[i] = row
+        target[offset + i] = row
     end
     ex.ref = ref
 end
 
-local function fillRows8(value, keys, cols, ex, from, last)
+local function fillRows8(target, offset, keys, cols, ex, i0, i1)
     local k1, k2, k3, k4, k5, k6, k7, k8 = keys[1], keys[2], keys[3], keys[4], keys[5], keys[6], keys[7], keys[8]
     local c1, c2, c3, c4, c5, c6, c7, c8 = cols[1], cols[2], cols[3], cols[4], cols[5], cols[6], cols[7], cols[8]
     local refMap, ref = ex.refMap, ex.ref
-    for i = from, last do
+    for i = i0, i1 do
         local row = {
             [k1] = c1[i], [k2] = c2[i], [k3] = c3[i], [k4] = c4[i],
             [k5] = c5[i], [k6] = c6[i], [k7] = c7[i], [k8] = c8[i],
         }
         ref = ref + 1
         refMap[ref] = row
-        value[i] = row
+        target[offset + i] = row
     end
     ex.ref = ref
 end
@@ -422,17 +422,17 @@ end
 local RowFillers = { fillRows1, fillRows2, fillRows3, fillRows4, fillRows5, fillRows6, fillRows7, fillRows8 }
 
 -- 兜底（正常不会用到：编码端只对 1~8 个键的形状做列式打包）
-local function fillRowsAny(value, keys, cols, ex, from, last)
+local function fillRowsAny(target, offset, keys, cols, ex, i0, i1)
     local nkeys = #keys
     local refMap, ref = ex.refMap, ex.ref
-    for i = from, last do
+    for i = i0, i1 do
         local row = {}
         for c = 1, nkeys do
             row[keys[c]] = cols[c][i]
         end
         ref = ref + 1
         refMap[ref] = row
-        value[i] = row
+        target[offset + i] = row
     end
     ex.ref = ref
 end
@@ -922,6 +922,74 @@ end
 
 local decode
 
+--- 解一段按列打包的同形状行数组，行直接写进 target（紧跟 from 之后），返回新的末尾下标
+---@param ex table
+---@param target table
+---@param from integer
+---@return integer
+local function decodeRowArray(ex, target, from)
+    local refid = decode(ex)
+    local count = decode(ex)
+    local keys = ex.simpleMap[refid]
+    local nkeys = #keys
+    local codesStr = stringSub(ex.str, ex.index, ex.index + nkeys - 1)
+    ex.index = ex.index + nkeys
+    local index = ex.index
+    local str = ex.str
+    local interrupt = ex.interrupt
+
+    -- 逐列解出（块大小与编码端一致）
+    local cols = {}
+    for c = 1, nkeys do
+        local code = stringByte(codesStr, c)
+        local spec = ColumnSpecs[code]
+        local formats = ColumnFormats[spec]
+        local size = SpecSize[spec]
+        local col = {}
+        for i = 1, count, IntArrayBlock do
+            local n = count - i + 1
+            if n > IntArrayBlock then
+                n = IntArrayBlock
+            end
+            local format = formats[n] or ('<' .. stringRep(spec, n))
+            local packing = tablePack(stringUnpack(format, str, index))
+            index = index + n * size
+            tableMove(packing, 1, n, i, col)
+            if interrupt then
+                interrupt()
+            end
+        end
+        if code == 8 then
+            -- bool 列按 1 字节 0/1 存
+            for i = 1, count do
+                col[i] = col[i] == 1
+            end
+        end
+        cols[c] = col
+    end
+    ex.index = index
+
+    -- 按列数组建行（直接写进目标数组），分块调用便于中断分帧
+    local filler = RowFillers[nkeys] or fillRowsAny
+    local i = 1
+    while true do
+        local last = i + InterruptStep - 1
+        if last > count then
+            last = count
+        end
+        filler(target, from, keys, cols, ex, i, last)
+        if last >= count then
+            break
+        end
+        i = last + 1
+        if interrupt then
+            interrupt()
+        end
+    end
+
+    return from + count
+end
+
 local decodeMethods;decodeMethods = {
     [Number] = function (ex)
         local value, newIndex = stringUnpack('<n', ex.str, ex.index)
@@ -1097,15 +1165,11 @@ local decodeMethods;decodeMethods = {
         ex.refMap[ex.ref] = value
         local i = 0
         while true do
-            -- 按列打包的连续行，一次解出一段并展开进数组
+            -- 按列打包的连续行，直接往这个数组里填，省掉再拷一遍
             local by = stringByte(ex.str, ex.index)
             if by == RowArrayByte then
                 ex.index = ex.index + 1
-                local rows = decodeMethods[RowArray](ex)
-                for j = 1, #rows do
-                    i = i + 1
-                    value[i] = rows[j]
-                end
+                i = decodeRowArray(ex, value, i)
             else
                 local v = decode(ex)
                 if v == EndSymbol then
@@ -1178,70 +1242,6 @@ local decodeMethods;decodeMethods = {
             local k = keys[n]
             local v = decode(ex)
             value[k] = v
-        end
-
-        return value
-    end,
-    [RowArray] = function (ex)
-        -- 这里返回的只是行列表容器，不占用 ref 编号（编码端只登记了每一行）
-        local refid = decode(ex)
-        local count = decode(ex)
-        local keys = ex.simpleMap[refid]
-        local nkeys = #keys
-        local codesStr = stringSub(ex.str, ex.index, ex.index + nkeys - 1)
-        ex.index = ex.index + nkeys
-        local index = ex.index
-        local str = ex.str
-        local interrupt = ex.interrupt
-
-        -- 逐列解出（块大小与编码端一致）
-        local cols = {}
-        for c = 1, nkeys do
-            local code = stringByte(codesStr, c)
-            local spec = ColumnSpecs[code]
-            local formats = ColumnFormats[spec]
-            local size = SpecSize[spec]
-            local col = {}
-            for i = 1, count, IntArrayBlock do
-                local n = count - i + 1
-                if n > IntArrayBlock then
-                    n = IntArrayBlock
-                end
-                local format = formats[n] or ('<' .. stringRep(spec, n))
-                local packing = tablePack(stringUnpack(format, str, index))
-                index = index + n * size
-                tableMove(packing, 1, n, i, col)
-                if interrupt then
-                    interrupt()
-                end
-            end
-            if code == 8 then
-                -- bool 列按 1 字节 0/1 存
-                for i = 1, count do
-                    col[i] = col[i] == 1
-                end
-            end
-            cols[c] = col
-        end
-        ex.index = index
-
-        -- 按列数组建行，分块调用便于中断分帧
-        local value = {}
-        local filler = RowFillers[nkeys] or fillRowsAny
-        local i = 1
-        while true do
-            local last = i + InterruptStep - 1
-            if last > count then
-                last = count
-            end
-            filler(value, keys, cols, ex, i, last)
-            if last >= count then
-                break
-            end
-            i = last + 1
-            if interrupt then
-                interrupt()
-            end
         end
 
         return value
