@@ -64,30 +64,14 @@ local SepSymbol   = { '<SEP>' }
 local ShapeRefid  = { '<SHAPE>' } -- 形状 trie 末节点的复用 token 标记键（值为 RTableB + refid 的编码）
 local ShapeRef    = { '<REF>' }   -- 形状 trie 末节点的 refid
 local ShapeSample = { '<SAMPLE>' } -- 形状 trie 末节点的样本表（用于按需还原键顺序，避免每个形状都建键数组）
-local ShapeKeys   = { '<KEYS>' }  -- 由样本表还原出来的键列表（按编码顺序，惰性生成）
-local ShapeInfo   = { '<INFO>' }  -- 首次实例值区信息：start * 128 + (end - start) * 16 + kn
-local ShapeKinds  = { '<KINDS>' } -- 由 ShapeInfo 推导出的值种类串，false 表示不可按列打包
+local ShapeKeys   = { '<KEYS>' }   -- 由样本表还原出来的键列表（按编码顺序，惰性生成）
+local ShapeKinds  = { '<KINDS>' }  -- 由样本表推导出的列类型串（false 表示不可按列打包）
 local ShapeKeyIndex = { '<KEYIDX>' } -- 键 → 列下标（按列打包时用）
 
 local SmallInt = { I0, I1, I2, I3, I4, I5, I6, I7, I8, I9 } -- 0~9 整数编码结果
 
--- 按列打包时每个值的类型
-local K_I1, K_I2, K_I3, K_I4, K_I8, K_F32, K_DOUBLE, K_BOOL = 1, 2, 3, 4, 5, 6, 7, 8
-
--- 值 tag 字节 → 种类；不在表里的 tag（字符串、表等）表示不可按列打包
-local byteKind = {}
-for _, digit in ipairs { I0, I1, I2, I3, I4, I5, I6, I7, I8, I9 } do
-    byteKind[stringByte(digit)] = K_I1
-end
-byteKind[stringByte(UInt8)] = K_I1
-byteKind[stringByte(UInt16)] = K_I2
-byteKind[stringByte(UInt24)] = K_I3
-byteKind[stringByte(UInt32)] = K_I4
-byteKind[stringByte(Int64)] = K_I8
-byteKind[stringByte(Float32)] = K_F32
-byteKind[stringByte(Double)] = K_DOUBLE
-byteKind[stringByte(True)] = K_BOOL
-byteKind[stringByte(False)] = K_BOOL
+-- 列类型码 1..4（I1..I4）对应能装下的上界
+local WidthLimit = { 256, 65536, 16777216, 4294967296 }
 
 -- 列类型的字节宽度，用于跳过已解出的列数据
 local SpecSize = { I1 = 1, I2 = 2, I3 = 3, I4 = 4, i8 = 8, f = 4, d = 8 }
@@ -437,39 +421,43 @@ local function fillRowsAny(target, offset, keys, cols, ex, i0, i1)
     ex.ref = ref
 end
 
---- 取形状的值种类串；未推导过则从首次实例留在 buf 里的 token 反推
+--- 从样本表推导每列的类型码；9 表示这一列只能逐行编码
 ---@param node table
----@param buf table
+---@param keys table 键列表（顺序与解码端一致）
 ---@return string? kindsStr
-local function shapeKinds(node, buf)
+local function shapeKinds(node, keys)
     local cached = node[ShapeKinds]
     if cached ~= nil then
         return cached or nil
     end
-    local kindsStr
-    local info = node[ShapeInfo]
-    if info then
-        local start = info // 128
-        local rest = info % 128
-        local kn = rest % 16
-        if kn >= 2 and kn <= 8 and rest // 16 == kn then
-            local parts, ok = {}, true
-            for i = 1, kn do
-                local kind = byteKind[stringByte(buf[start + i])]
-                if kind then
-                    parts[i] = kind
-                else
-                    ok = false
-                    break
-                end
-            end
-            if ok then
-                kindsStr = stringChar(tableUnpack(parts, 1, kn))
-            end
-        end
+    local sample = node[ShapeSample]
+    if not sample then
+        return nil
     end
-    -- 记 false 表示这个形状不可按列打包，避免重复推导
-    node[ShapeKinds] = kindsStr or false
+    local n = #keys
+    local parts = {}
+    for c = 1, n do
+        local v = sample[keys[c]]
+        local mt = mathType(v)
+        local code
+        if mt == 'integer' then
+            code = v < 0 and 5
+                or v < 256 and 1
+                or v < 65536 and 2
+                or v < 16777216 and 3
+                or v < 4294967296 and 4
+                or 5
+        elseif mt == 'float' then
+            code = (v == 0.0 or stringUnpack('<f', stringPack('<f', v)) == v) and 6 or 7
+        elseif type(v) == 'boolean' then
+            code = 8
+        else
+            code = 9 -- 字符串、表等，只能逐行编码
+        end
+        parts[c] = code
+    end
+    local kindsStr = stringChar(tableUnpack(parts, 1, n))
+    node[ShapeKinds] = kindsStr
     return kindsStr
 end
 
@@ -521,24 +509,27 @@ local function encodeRowArray(value, from, to, buf, ex)
     if nkeys < 1 or nkeys > 8 then
         return 0, true
     end
-    local kindsStr = shapeKinds(node, buf)
+    local kindsStr = shapeKinds(node, rowKeys)
     if not kindsStr or #kindsStr ~= nkeys then
         return 0, true
     end
 
-    -- 每列：1 = 整数（宽度随值域放宽），2 = 浮点，3 = 布尔
+    -- 每列：1 = 整数（宽度随值域放宽），2 = 浮点，3 = 布尔，4 = 只能逐行编码
     local family, widths = {}, {}
     for c = 1, nkeys do
-        local kind = stringByte(kindsStr, c)
-        if kind == K_BOOL then
+        local code = stringByte(kindsStr, c)
+        if code == 8 then
             family[c] = 3
             widths[c] = 8
-        elseif kind == K_DOUBLE or kind == K_F32 then
+        elseif code == 9 then
+            family[c] = 4
+            widths[c] = 9
+        elseif code == 6 or code == 7 then
             family[c] = 2
-            widths[c] = kind == K_DOUBLE and 7 or 6
+            widths[c] = code
         else
             family[c] = 1
-            widths[c] = kind == K_I1 and 1 or kind == K_I2 and 2 or kind == K_I3 and 3 or kind == K_I4 and 4 or 5
+            widths[c] = code
         end
     end
 
@@ -579,14 +570,22 @@ local function encodeRowArray(value, from, to, buf, ex)
             local fam = family[c]
             if fam == 1 then
                 if mathType(v) == 'integer' then
-                    local w = v < 0 and 5
-                            or v < 256 and 1
-                            or v < 65536 and 2
-                            or v < 16777216 and 3
-                            or v < 4294967296 and 4
-                            or 5
-                    if w > widths[c] then
-                        widths[c] = w
+                    -- 先看当前宽度够不够，不够才往上放宽
+                    local w = widths[c]
+                    if w ~= 5 then
+                        if v < 0 then
+                            widths[c] = 5
+                        elseif v >= WidthLimit[w] then
+                            if v < 65536 then
+                                widths[c] = 2
+                            elseif v < 16777216 then
+                                widths[c] = 3
+                            elseif v < 4294967296 then
+                                widths[c] = 4
+                            else
+                                widths[c] = 5
+                            end
+                        end
                     end
                 else
                     ok = false
@@ -598,11 +597,12 @@ local function encodeRowArray(value, from, to, buf, ex)
                     and stringUnpack('<f', stringPack('<f', v)) ~= v then
                     widths[c] = 7 -- 放宽成双精度
                 end
-            else
+            elseif fam == 3 then
                 if type(v) ~= 'boolean' then
                     ok = false
                 end
             end
+            -- fam == 4：这一列逐行编码，值类型不限
             if not ok then
                 break
             end
@@ -647,28 +647,38 @@ local function encodeRowArray(value, from, to, buf, ex)
     buf[#buf+1] = RowArray
     encode(shapeRef, buf, ex)
     encode(len, buf, ex)
-    -- 每列的类型码（1..4 = I1..I4, 5 = i8, 6 = f, 7 = d, 8 = bool）
+    -- 每列的类型码（1..4 = I1..I4, 5 = i8, 6 = f, 7 = d, 8 = bool, 9 = 逐行编码）
     buf[#buf+1] = stringChar(tableUnpack(widths, 1, nkeys))
     for c = 1, nkeys do
         local code = widths[c]
-        local spec = ColumnSpecs[code]
         local column = columns[c]
-        if code == 8 then
+        if code == 9 then
+            -- 这一列没法按列存，逐行编码
             for i = 1, len do
-                local v = column[i]
-                column[i] = v and 1 or 0
+                encode(column[i], buf, ex)
             end
-        end
-        local formats = ColumnFormats[spec]
-        for i = 1, len, IntArrayBlock do
-            local n = len - i + 1
-            if n > IntArrayBlock then
-                n = IntArrayBlock
-            end
-            local format = formats[n] or ('<' .. stringRep(spec, n))
-            buf[#buf+1] = stringPack(format, tableUnpack(column, i, i + n - 1))
             if interrupt then
                 interrupt()
+            end
+        else
+            local spec = ColumnSpecs[code]
+            if code == 8 then
+                for i = 1, len do
+                    local v = column[i]
+                    column[i] = v and 1 or 0
+                end
+            end
+            local formats = ColumnFormats[spec]
+            for i = 1, len, IntArrayBlock do
+                local n = len - i + 1
+                if n > IntArrayBlock then
+                    n = IntArrayBlock
+                end
+                local format = formats[n] or ('<' .. stringRep(spec, n))
+                buf[#buf+1] = stringPack(format, tableUnpack(column, i, i + n - 1))
+                if interrupt then
+                    interrupt()
+                end
             end
         end
     end
@@ -811,16 +821,11 @@ local encodeMethods;encodeMethods = {
                 if kn >= 1 and kn <= 8 then
                     node[ShapeRef] = myRef
                     node[ShapeSample] = value
-                    node[ShapeInfo] = #buf * 128 + kn
                 end
             end
 
             for _, v in next, value do
                 encode(v, buf, ex)
-            end
-            if node and node[ShapeInfo] then
-                local info = node[ShapeInfo]
-                node[ShapeInfo] = (info // 128) * 128 + (#buf - info // 128) * 16 + info % 16
             end
         else
             buf[#buf+1] = MixB
@@ -937,6 +942,66 @@ local function decodeRowArray(ex, target, from)
     local index = ex.index
     local str = ex.str
     local interrupt = ex.interrupt
+
+    -- 有「逐行编码」的列时，行先建空表再逐列填；否则走构造器快路径
+    local hasDeferred = false
+    for c = 1, nkeys do
+        if stringByte(codesStr, c) == 9 then
+            hasDeferred = true
+            break
+        end
+    end
+
+    if hasDeferred then
+        local rows = {}
+        for i = 1, count do
+            local row = {}
+            ex.ref = ex.ref + 1
+            ex.refMap[ex.ref] = row
+            rows[i] = row
+            target[from + i] = row
+        end
+        for c = 1, nkeys do
+            local code = stringByte(codesStr, c)
+            local key = keys[c]
+            if code == 9 then
+                -- 逐行编码的列：按行顺序解出（decode 走 ex.index，解完再同步回来）
+                ex.index = index
+                for i = 1, count do
+                    rows[i][key] = decode(ex)
+                    if interrupt then
+                        interrupt()
+                    end
+                end
+                index = ex.index
+            else
+                local spec = ColumnSpecs[code]
+                local formats = ColumnFormats[spec]
+                local size = SpecSize[spec]
+                for i = 1, count, IntArrayBlock do
+                    local n = count - i + 1
+                    if n > IntArrayBlock then
+                        n = IntArrayBlock
+                    end
+                    local format = formats[n] or ('<' .. stringRep(spec, n))
+                    local packing = tablePack(stringUnpack(format, str, index))
+                    index = index + n * size
+                    for k = 1, n do
+                        local v = packing[k]
+                        if code == 8 then
+                            v = v == 1
+                        end
+                        rows[i + k - 1][key] = v
+                    end
+                    if interrupt then
+                        interrupt()
+                    end
+                end
+            end
+        end
+        ex.index = index
+        return from + count
+    end
 
     -- 逐列解出（块大小与编码端一致）
     local cols = {}
