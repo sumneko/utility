@@ -3,6 +3,9 @@ local seri = require 'serialization'
 local util = require 'utility'
 local samples = dofile 'test/save-sample.lua'
 
+collectgarbage('stop')
+print('基准测试自动 GC：关闭')
+
 local save = samples.build()
 local binRef = seri.encode(save)
 
@@ -13,8 +16,7 @@ local function benchOnce(name, f, times)
     local best = math.huge
     local sum = 0
     for _ = 1, times do
-        collectgarbage()
-        collectgarbage()
+        collectgarbage('collect')
         local t = os.clock()
         f()
         t = os.clock() - t
@@ -53,6 +55,8 @@ local function runFramed(name, f)
     local frames = 0
     local result
     for _ = 1, ROUNDS do
+        result = nil
+        collectgarbage('collect')
         local frameStart = os.clock()
         local function interrupt()
             if os.clock() - frameStart >= BUDGET then
@@ -133,5 +137,6 @@ do
     local bigCopy = runFramed('decode 大单表', function(interrupt)
         return seri.decode(bigBin, nil, interrupt)
     end)
+    assert(bigCopy)
     assert(#bigCopy == 200000 and bigCopy[200000] == 400000, '大单表分帧 decode 结果不一致')
 end

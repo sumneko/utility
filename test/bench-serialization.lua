@@ -9,12 +9,14 @@ local EQUIP_COUNT = samples.equipCount
 local ENTRY_PER_EQUIP = samples.entryPerEquip
 local TIMES = 5
 
+collectgarbage('stop')
+print('基准测试自动 GC：关闭')
+
 local function bench(name, size, f, times)
     local best = math.huge
     local sum = 0
     for _ = 1, times do
-        collectgarbage()
-        collectgarbage()
+        collectgarbage('collect')
         local t = os.clock()
         f()
         t = os.clock() - t
@@ -59,8 +61,7 @@ end
 
 if arg and arg[1] == 'json' then
     local json = dofile('D:/Github/json.lua/json.lua')
-    collectgarbage()
-    collectgarbage()
+    collectgarbage('collect')
     local t = os.clock()
     local text = json.encode(save)
     local encodeTime = os.clock() - t

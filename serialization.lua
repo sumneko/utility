@@ -161,6 +161,8 @@ local function peekTable(t, ex)
     return allSimpleKey, arrayLen, shapeRefid
 end
 
+local UInt8Byte = stringByte(UInt8)
+
 local encodeMethods;encodeMethods = {
     ['number'] = function (value, buf)
         if mathType(value) == 'integer' then
@@ -170,20 +172,20 @@ local encodeMethods;encodeMethods = {
                     return
                 end
                 if value < (1 << 8) then
-                    buf[#buf+1] = UInt8 .. stringChar(value)
+                    buf[#buf+1] = stringChar(UInt8Byte, value)
                     return
                 elseif value < (1 << 16) then
-                    buf[#buf+1] = UInt16 .. stringPack('<I2', value)
+                    buf[#buf+1] = stringPack('<c1I2', UInt16, value)
                     return
                 elseif value < (1 << 24) then
-                    buf[#buf+1] = UInt24 .. stringPack('<I3', value)
+                    buf[#buf+1] = stringPack('<c1I3', UInt24, value)
                     return
                 elseif value < (1 << 32) then
-                    buf[#buf+1] = UInt32 .. stringPack('<I4', value)
+                    buf[#buf+1] = stringPack('<c1I4', UInt32, value)
                     return
                 end
             end
-            buf[#buf+1] = Int64 .. stringPack('<i8', value)
+            buf[#buf+1] = stringPack('<c1i8', Int64, value)
         else
             if value == 0.0 then
                 buf[#buf+1] = NumZero
@@ -195,7 +197,7 @@ local encodeMethods;encodeMethods = {
                 buf[#buf+1] = Float32 .. packed
                 return
             end
-            buf[#buf+1] = Double .. stringPack('<d', value)
+            buf[#buf+1] = stringPack('<c1d', Double, value)
         end
     end,
     ['string'] = function (value, buf, ex)
@@ -213,11 +215,11 @@ local encodeMethods;encodeMethods = {
         elseif len == 2 then
             buf[#buf+1] = Char2 .. value
         elseif len < (1 << 8) then
-            buf[#buf+1] = Str8 .. stringPack('<s1', value)
+            buf[#buf+1] = stringPack('<c1s1', Str8, value)
         elseif len < (1 << 16) then
-            buf[#buf+1] = Str16 .. stringPack('<s2', value)
+            buf[#buf+1] = stringPack('<c1s2', Str16, value)
         elseif len < (1 << 32) then
-            buf[#buf+1] = Str32 .. stringPack('<s4', value)
+            buf[#buf+1] = stringPack('<c1s4', Str32, value)
         else
             error('不支持这么长的字符串！')
         end
