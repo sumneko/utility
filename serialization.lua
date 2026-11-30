@@ -75,12 +75,11 @@ local encode
 ---@param ex table
 ---@return boolean allSimpleKey
 ---@return integer? arrayLen
+---@return integer? nkeys
 ---@return integer? shapeRefid
----@return integer nkeys
 local function peekTable(t, ex)
     ---@type integer?
     local maxInteger = #t
-    local arrayLen
     local nkeys = 0
     local allSimpleKey = true
     local interrupt = ex.interrupt
@@ -95,23 +94,27 @@ local function peekTable(t, ex)
             if not cached then
                 break
             end
-            seen = seen + 1
-            if interrupt and count + seen >= InterruptStep then
-                cached = nil
-                break
+            if interrupt then
+                seen = seen + 1
+                if count + seen >= InterruptStep then
+                    cached = nil
+                    break
+                end
             end
         end
         if cached and cached[ShapeRefid] then
             if interrupt then
                 ex.count = count + seen
             end
-            return true, nil, cached[ShapeRefid], seen
+            return true, nil, nil, cached[ShapeRefid]
         end
     end
     if maxInteger > 0 then
         local i = 1
         for k in next, t do
-            nkeys = nkeys + 1
+            if maxInteger then
+                nkeys = nkeys + 1
+            end
             if k == i then
                 -- 恰好是数组部分？
                 i = i + 1
@@ -144,7 +147,9 @@ local function peekTable(t, ex)
         end
     else
         for k in next, t do
-            nkeys = nkeys + 1
+            if maxInteger then
+                nkeys = nkeys + 1
+            end
             local tp = type(k)
             if tp == 'number' then
                 if mathType(k) == 'integer' and k > 0 then
@@ -175,14 +180,14 @@ local function peekTable(t, ex)
         end
     end
     ex.count = count
-    -- 允许一定程度上的稀疏，毕竟稀疏的部分只占一个字节
-    if maxInteger and nkeys * 4 >= maxInteger then
-        arrayLen = maxInteger
-    end
     if node then
         shapeRefid = node[ShapeRefid]
     end
-    return allSimpleKey, arrayLen, shapeRefid, nkeys
+    -- 允许一定程度上的稀疏，毕竟稀疏的部分只占一个字节
+    if maxInteger and nkeys * 4 >= maxInteger then
+        return allSimpleKey, maxInteger, nkeys, shapeRefid
+    end
+    return allSimpleKey, nil, nil, shapeRefid
 end
 
 local UInt8Byte = stringByte(UInt8)
@@ -355,7 +360,7 @@ local encodeMethods;encodeMethods = {
 
         local myRef = ex.refid
 
-        local allSimpleKey, arrayLen, shapeRefid, nkeys = peekTable(value, ex)
+        local allSimpleKey, arrayLen, nkeys, shapeRefid = peekTable(value, ex)
         if arrayLen then
             if  arrayLen == nkeys
             and arrayLen >= IntArrayBlock
