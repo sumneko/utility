@@ -30,7 +30,15 @@ local function bench(name, size, f, times)
         name, best * 1000, avg * 1000, size / 1024 / 1024 / avg))
 end
 
-local save = samples.build()
+local save
+local sample = arg and arg[1]
+if sample == 'mz' then
+    save = require 'test.input.mz'
+elseif sample == 'orphan' then
+    save = samples.buildOrphan()
+else
+    save = samples.build()
+end
 local bin = seri.encode(save)
 
 if arg and arg[1] == 'profile' then
@@ -75,8 +83,15 @@ if arg and arg[1] == 'json' then
 end
 
 print('开始基准测试', _VERSION)
-print(string.format('存档规模：成就 %d，道具 %d，装备 %d（每件 %d 词条）',
-    ACH_COUNT, ITEM_COUNT, EQUIP_COUNT, ENTRY_PER_EQUIP))
+if sample == 'mz' then
+    print('样本：test/input/mz.lua（真实数据）')
+elseif sample == 'orphan' then
+    print(string.format('样本：一半孤儿表（共享形状 %d 张，独有形状 %d 张）',
+        samples.orphanSharedCount, samples.orphanCount))
+else
+    print(string.format('存档规模：成就 %d，道具 %d，装备 %d（每件 %d 词条）',
+        ACH_COUNT, ITEM_COUNT, EQUIP_COUNT, ENTRY_PER_EQUIP))
+end
 print(string.format('序列化大小：%d 字节（%.2f MB）', #bin, #bin / 1024 / 1024))
 print('往返一致性：', util.equal(save, seri.decode(bin)))
 

@@ -61,7 +61,8 @@ local EndSymbol   = { '<END>' }
 local ArraySymbol = { '<ARRAY>' }
 local SepSymbol   = { '<SEP>' }
 local ShapeRefid  = { '<SHAPE>' }  -- 形状 trie 末节点的复用 token 标记键（值为 RTableB + refid 的编码）
-local ShapePlan   = { '<PLAN>' }   -- 形状 trie 末节点的值批量方案标记键
+local ShapePlan   = { '<PLAN>' }   -- 形状 trie 末节点的值批量方案（true 待推导 / false 不可批量 / table 已物化）
+local ShapeInfo   = { '<INFO>' }   -- 首次实例的值区信息：start * 128 + (end - start) * 16 + kn
 
 local SmallInt = { I0, I1, I2, I3, I4, I5, I6, I7, I8, I9 } -- 0~9 整数编码结果
 
@@ -69,6 +70,72 @@ local SmallInt = { I0, I1, I2, I3, I4, I5, I6, I7, I8, I9 } -- 0~9 整数编码�
 local K_I1, K_I2, K_I3, K_I4, K_I8, K_F32, K_DOUBLE, K_BOOL = 1, 2, 3, 4, 5, 6, 7, 8
 -- 对应 string.pack 的格式片段（布尔按 1 字节 0/1 写）
 local KindFmt = { 'I1', 'I2', 'I3', 'I4', 'i8', 'f', 'd', 'I1' }
+
+-- 值 tag 字节 → 批量方案的种类；不在表里的 tag（字符串、表等）表示不可批量
+local byteKind = {}
+for _, digit in ipairs { I0, I1, I2, I3, I4, I5, I6, I7, I8, I9 } do
+    byteKind[stringByte(digit)] = K_I1
+end
+byteKind[stringByte(UInt8)] = K_I1
+byteKind[stringByte(UInt16)] = K_I2
+byteKind[stringByte(UInt24)] = K_I3
+byteKind[stringByte(UInt32)] = K_I4
+byteKind[stringByte(Int64)] = K_I8
+byteKind[stringByte(Float32)] = K_F32
+byteKind[stringByte(Double)] = K_DOUBLE
+byteKind[stringByte(True)] = K_BOOL
+byteKind[stringByte(False)] = K_BOOL
+
+-- 种类串 → 布局；每种组合只算一次（方案本身在形状首次命中时才物化）
+local kindPlans = {}
+---@param kindsStr string
+---@return table
+local function kindPlan(kindsStr)
+    local plan = kindPlans[kindsStr]
+    if plan then
+        return plan
+    end
+    local n = #kindsStr
+    local fmts, kinds, boolPos = {}, {}, nil
+    for i = 1, n do
+        local kind = stringByte(kindsStr, i)
+        kinds[i] = kind
+        fmts[i] = KindFmt[kind]
+        if kind == K_BOOL then
+            boolPos = boolPos or {}
+            boolPos[#boolPos+1] = i
+        end
+    end
+    plan = {
+        n = n,
+        kinds = kinds,
+        fmt = '<' .. tableConcat(fmts),
+        boolPos = boolPos,
+    }
+    kindPlans[kindsStr] = plan
+    return plan
+end
+
+-- 解码端把值的种类序列压成整数传递（每种 3 bit，低 4 bit 是数量），这里还原成布局
+local structPlans = {}
+---@param packed integer
+---@return table
+local function structPlan(packed)
+    local plan = structPlans[packed]
+    if plan then
+        return plan
+    end
+    local n = packed % 16
+    local rest = packed // 16
+    local kinds = {}
+    for i = n, 1, -1 do
+        kinds[i] = rest % 16
+        rest = rest // 16
+    end
+    plan = kindPlan(stringChar(tableUnpack(kinds, 1, n)))
+    structPlans[packed] = plan
+    return plan
+end
 
 ---@alias Serialization.SupportTypes
 ---| number
@@ -85,7 +152,8 @@ local encode
 ---@return integer? arrayLen
 ---@return integer? nkeys
 ---@return string? shapeToken 复用已有形状时，整条 RTableB + refid 的编码结果
----@return table? shapePlan 复用已有形状时，值的批量打包方案
+---@return table? shapePlan 复用已有形状时的值批量方案（nil 未试过 / false 不可批量 / string 种类串）
+---@return table? shapeNode 复用已有形状时，trie 末节点
 local function peekTable(t, ex)
     ---@type integer?
     local maxInteger = #t
@@ -116,7 +184,7 @@ local function peekTable(t, ex)
             if interrupt then
                 ex.count = count + seen
             end
-            return true, nil, nil, cached[ShapeRefid], cached[ShapePlan]
+            return true, nil, nil, cached[ShapeRefid], cached[ShapePlan], cached
         end
     end
     if maxInteger > 0 then
@@ -196,9 +264,9 @@ local function peekTable(t, ex)
     end
     -- 允许一定程度上的稀疏，毕竟稀疏的部分只占一个字节
     if maxInteger and nkeys * 4 >= maxInteger then
-        return allSimpleKey, maxInteger, nkeys, shapeToken, shapePlan
+        return allSimpleKey, maxInteger, nkeys, shapeToken, shapePlan, node
     end
-    return allSimpleKey, nil, nil, shapeToken, shapePlan
+    return allSimpleKey, nil, nil, shapeToken, shapePlan, node
 end
 
 local UInt8Byte = stringByte(UInt8)
@@ -274,41 +342,7 @@ local function encodeIntArray(value, len, buf, ex)
 end
 
 -- 值批量方案：形状一致的简易表，标量值按同一布局合并成一次 pack 写入（值不带 tag）
-
---- 判断单个值能否进入批量方案
----@param value any
----@return integer? kind
-local function valueKind(value)
-    local mt = mathType(value)
-    if mt then
-        if mt == 'integer' then
-            if value >= 0 then
-                if value < 256 then
-                    return K_I1
-                elseif value < 65536 then
-                    return K_I2
-                elseif value < 16777216 then
-                    return K_I3
-                elseif value < 4294967296 then
-                    return K_I4
-                end
-            end
-            return K_I8
-        end
-        -- 能否无损写成 float32
-        if value == 0.0 then
-            return nil -- 0.0 有专门的 tag，不进方案
-        end
-        if stringUnpack('<f', stringPack('<f', value)) == value then
-            return K_F32
-        end
-        return K_DOUBLE
-    end
-    if type(value) == 'boolean' then
-        return K_BOOL
-    end
-    return nil
-end
+-- 方案的种类串在形状首次出现时采集（直接读已写入 token 的首字节），布局在首次复用时才物化
 
 --- 按方案校验并打包全部值，任一值不符合方案则返回 nil
 ---@param plan table
@@ -318,11 +352,12 @@ end
 local function packPlan(plan, value, ex)
     local kinds = plan.kinds
     local n = plan.n
-    local args = ex.planArgs
-    local i = 0
+    -- args[1..2] 是固定的 Struct tag 和 refid 字节，值从 args[3] 开始
+    local args = plan.args
+    local i = 2
     for _, v in next, value do
         i = i + 1
-        local k = kinds[i]
+        local k = kinds[i - 2]
         if k == K_I2 then
             if mathType(v) == 'integer' and v >= 0 and v <= 0xffff then
                 args[i] = v
@@ -375,10 +410,10 @@ local function packPlan(plan, value, ex)
             return nil
         end
     end
-    if i ~= n then
+    if i - 2 ~= n then
         return nil
     end
-    return stringPack(plan.fmt, tableUnpack(args, 1, n))
+    return stringPack(plan.fmt, tableUnpack(args, 1, n + 2))
 end
 
 local encodeMethods;encodeMethods = {
@@ -443,7 +478,7 @@ local encodeMethods;encodeMethods = {
 
         local myRef = ex.refid
 
-        local allSimpleKey, arrayLen, nkeys, shapeToken, shapePlan = peekTable(value, ex)
+        local allSimpleKey, arrayLen, nkeys, shapeToken, shapePlan, shapeNode = peekTable(value, ex)
         if arrayLen then
             if  arrayLen == nkeys
             and arrayLen >= IntArrayBlock
@@ -460,22 +495,62 @@ local encodeMethods;encodeMethods = {
             buf[#buf+1] = ArrayE
         elseif allSimpleKey then
             local node
+            local kn = 0
+            local infoStart
             if shapeToken then
-                if shapePlan and not shapePlan.dead then
-                    local payload = packPlan(shapePlan, value, ex)
+                local plan = shapePlan
+                if plan == true then
+                    -- 首次复用：按首次实例留下的值区信息反推种类串（每个值恰好 1 个 slot 才成立）
+                    plan = false
+                    if shapeNode then
+                        local info = shapeNode[ShapeInfo]
+                        local start = info and info // 128
+                        local rest = info and info % 128
+                        local knRef = rest and rest % 16
+                        if start and knRef and knRef >= 2 and knRef <= 8 and rest // 16 == knRef then
+                            local parts, ok = {}, true
+                            for i = 1, knRef do
+                                local kind = byteKind[stringByte(buf[start + i])]
+                                if kind then
+                                    parts[i] = kind
+                                else
+                                    ok = false
+                                    break
+                                end
+                            end
+                            if ok then
+                                local layout = kindPlan(stringChar(tableUnpack(parts, 1, knRef)))
+                                local refBytes = stringSub(shapeToken, 2)
+                                plan = {
+                                    n = layout.n,
+                                    kinds = layout.kinds,
+                                    boolPos = layout.boolPos,
+                                    -- Struct tag + refid 字节 + 各值，一次性 pack 出来，省一次拼接
+                                    fmt = '<c1c' .. #refBytes .. layout.fmt:sub(2),
+                                    args = { Struct, refBytes },
+                                }
+                            end
+                        end
+                        -- 物化结果写回节点：没有方案就记 false，之后不再尝试
+                        shapeNode[ShapePlan] = plan
+                    end
+                end
+                if plan then
+                    local payload = packPlan(plan, value, ex)
                     if payload then
-                        buf[#buf+1] = shapePlan.structToken .. payload
+                        buf[#buf+1] = payload
                         return
                     end
                     -- 同形状里出现了不符合方案的值，说明这个形状是异构的，之后不再尝试
-                    shapePlan.dead = true
+                    if shapeNode then
+                        shapeNode[ShapePlan] = false
+                    end
                 end
                 buf[#buf+1] = shapeToken
             else
                 buf[#buf+1] = STableB
                 node = ex.shape
                 local i = 1
-                local kn = 0
                 for k in next, value do
                     kn = kn + 1
                     if k == i then
@@ -498,46 +573,22 @@ local encodeMethods;encodeMethods = {
                 -- 缓存整条 RTableB + refid 的编码，复用形状时直接写一个 slot
                 local refBuf = {}
                 encode(myRef, refBuf, ex)
-                local refToken = tableConcat(refBuf)
-                node[ShapeRefid] = RTableB .. refToken
-                -- 同时准备值批量方案，形状复用时值可以一次 pack 写完
-                -- 键太多的表做批量没有收益（且首次实例要逐个分类），直接跳过
+                node[ShapeRefid] = RTableB .. tableConcat(refBuf)
+                -- 记下首次实例的键数和值区起点，首次复用时据此反推种类串；
+                -- 孤儿形状到此为止，不再多做任何计算
                 if kn >= 2 and kn <= 8 then
-                    node[ShapePlan] = { n = 0, kinds = {}, refToken = refToken }
+                    infoStart = #buf
+                    node[ShapeInfo] = infoStart * 128 + kn
+                    node[ShapePlan] = true
                 end
             end
 
-            local plan = not shapeToken and node[ShapePlan]
             for _, v in next, value do
-                if plan then
-                    local kind = valueKind(v)
-                    if kind then
-                        local n = plan.n + 1
-                        plan.n = n
-                        plan.kinds[n] = kind
-                    else
-                        plan = nil
-                    end
-                end
                 encode(v, buf, ex)
             end
-            if plan then
-                if plan.n >= 2 and plan.n <= 8 then
-                    local fmts = plan.fmts or {}
-                    for i = 1, plan.n do
-                        fmts[i] = KindFmt[plan.kinds[i]]
-                    end
-                    plan.fmts = fmts
-                    plan.fmt = '<' .. tableConcat(fmts)
-                    plan.structToken = Struct .. plan.refToken
-                    plan.refToken = nil
-                else
-                    node[ShapePlan] = nil
-                end
-            elseif node then
-                node[ShapePlan] = nil
+            if infoStart then
+                node[ShapeInfo] = infoStart * 128 + (#buf - infoStart) * 16 + kn
             end
-            node = nil
         else
             buf[#buf+1] = MixB
 
@@ -894,15 +945,15 @@ local decodeMethods;decodeMethods = {
 
         ex.simpleMap[myRef] = keys
 
-        -- 顺便记录值的 tag 序列，形状复用时可以按同一布局批量解出（不读 tag）
-        local kinds, kindCount, batchable = {}, 0, true
+        -- 顺便记录值的 tag 序列（每种 4 bit 攒成一个整数），形状复用时可按同一布局批量解出
+        local kindsBits, kindCount, batchable = 0, 0, true
         for n = 1, #keys do
             local k = keys[n]
             if batchable then
                 local kind = byteKind[stringByte(ex.str, ex.index)]
-                if kind then
+                if kind and kindCount < 8 then
+                    kindsBits = kindsBits * 16 + kind
                     kindCount = kindCount + 1
-                    kinds[kindCount] = kind
                 else
                     batchable = false
                 end
@@ -910,22 +961,8 @@ local decodeMethods;decodeMethods = {
             local v = decode(ex)
             value[k] = v
         end
-        if batchable and kindCount >= 2 and kindCount <= 8 then
-            local fmts = {}
-            local boolPos
-            for n = 1, kindCount do
-                local kind = kinds[n]
-                fmts[n] = KindFmt[kind]
-                if kind == K_BOOL then
-                    boolPos = boolPos or {}
-                    boolPos[#boolPos+1] = n
-                end
-            end
-            ex.structMap[myRef] = {
-                n = kindCount,
-                fmt = '<' .. tableConcat(fmts),
-                boolPos = boolPos,
-            }
+        if batchable and kindCount >= 2 then
+            ex.structMap[myRef] = kindsBits * 16 + kindCount
         end
 
         return value
@@ -937,7 +974,7 @@ local decodeMethods;decodeMethods = {
 
         local refid = decode(ex)
         local keys = ex.simpleMap[refid]
-        local plan = ex.structMap[refid]
+        local plan = structPlan(ex.structMap[refid])
         local n = plan.n
         local index = ex.index
         local str = ex.str
@@ -1096,7 +1133,6 @@ function M.encode(data, hook, ignoreUnknownType, interrupt)
         refMap = {},
         shape = {},
         numCache = {},
-        planArgs = {},
         hook = hook,
         ignoreUnknownType = ignoreUnknownType,
         interrupt = interrupt,

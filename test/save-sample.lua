@@ -86,4 +86,34 @@ function M.build()
     return save
 end
 
+M.orphanSharedCount = 20000
+M.orphanCount = 20000
+
+-- 一半表格共享形状，一半表格各自带着独有字段（形状永不重复，即"孤儿表"）
+function M.buildOrphan()
+    local save = {
+        version = 3,
+        uid = 100012345,
+        shared = {},
+        orphans = {},
+    }
+    for i = 1, M.orphanSharedCount do
+        save.shared[i] = {
+            id = 100001 + (i % 5000),
+            count = 1 + (i * 37) % 999,
+            bind = i % 3 == 0,
+            expire = 1735000000 + i * 60,
+        }
+    end
+    for i = 1, M.orphanCount do
+        save.orphans[i] = {
+            id = 100001 + (i % 5000),
+            count = 1 + (i * 37) % 999,
+            ['flag_' .. i] = i % 2 == 0, -- 每个表多一个独有 key，形状不会重复
+            expire = 1735000000 + i * 60,
+        }
+    end
+    return save
+end
+
 return M
