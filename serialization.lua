@@ -53,6 +53,7 @@ local InterruptStep = 1024 -- 每编码这么多个值检查一次中断
 local EndSymbol   = { '<END>' }
 local ArraySymbol = { '<ARRAY>' }
 local SepSymbol   = { '<SEP>' }
+local ShapeRefid  = { '<SHAPE>' } -- 形状 trie 末节点的 refid 标记键
 
 ---@alias Serialization.SupportTypes
 ---| number
@@ -299,32 +300,53 @@ local encodeMethods;encodeMethods = {
 
             buf[#buf+1] = ArrayE
         elseif allSimpleKey then
-            buf[#buf+1] = STableB
-            local mark = #buf
-            local keyStart = #buf + 1
-            local i = 1
+            local interrupt = ex.interrupt
+            local count = ex.count
+            local node = ex.shape
             for k in next, value do
-                if k == i then
-                    -- 数组部分
-                    i = i + 1
-                    buf[#buf+1] = Array
-                else
-                    -- 混合表部分
-                    encode(k, buf, ex)
+                node = node[k]
+                if not node then
+                    break
+                end
+                if interrupt then
+                    count = count + 1
+                    if count >= InterruptStep then
+                        count = 0
+                        ex.count = 0
+                        interrupt()
+                    end
                 end
             end
-            local keyContent = tableConcat(buf, '', keyStart, #buf)
-            local refid = ex.simpleMap[keyContent]
-            if refid then
-                buf[mark] = RTableB
-                local keyEnd = #buf
-                for j = keyEnd, keyStart, -1 do
-                    buf[j] = nil
-                end
-                encode(refid, buf, ex)
+            ex.count = count
+            local shapeRefid = node and node[ShapeRefid]
+            if shapeRefid then
+                buf[#buf+1] = RTableB
+                encode(shapeRefid, buf, ex)
             else
-                ex.simpleMap[keyContent] = myRef
+                buf[#buf+1] = STableB
+                local i = 1
+                for k in next, value do
+                    if k == i then
+                        -- 数组部分
+                        i = i + 1
+                        buf[#buf+1] = Array
+                    else
+                        -- 混合表部分
+                        encode(k, buf, ex)
+                    end
+                end
                 buf[#buf+1] = Sep
+
+                node = ex.shape
+                for k in next, value do
+                    local n = node[k]
+                    if not n then
+                        n = {}
+                        node[k] = n
+                    end
+                    node = n
+                end
+                node[ShapeRefid] = myRef
             end
 
             for _, v in next, value do
@@ -668,7 +690,7 @@ end
 local M = {}
 
 --- 版本号，中间的版本号变化会导致不兼容（新版本序列化的结果旧版本不可反序列化）
-M.version = '1.3.3'
+M.version = '1.3.4'
 
 -- 将一个Lua值序列化为二进制数据。新版本的序列化结果，旧版本无法反序列化。
 ---@param data Serialization.SupportTypes | nil
@@ -685,7 +707,7 @@ function M.encode(data, hook, ignoreUnknownType, interrupt)
     encode(data, buf, {
         refid = 0,
         refMap = {},
-        simpleMap = {},
+        shape = {},
         hook = hook,
         ignoreUnknownType = ignoreUnknownType,
         interrupt = interrupt,
