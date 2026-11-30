@@ -2,3 +2,8 @@
 lua-5.4.7/
 lua-5.4.7.tar.gz
 build/
+*.obj
+*.lib
+*.exp
+*.dll
+*.exe
