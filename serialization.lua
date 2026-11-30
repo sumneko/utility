@@ -304,6 +304,139 @@ for _, spec in ipairs { 'I1', 'I2', 'I3', 'I4', 'i8', 'f', 'd' } do
     ColumnFormats[spec] = { [IntArrayBlock] = '<' .. stringRep(spec, IntArrayBlock), spec = spec }
 end
 
+-- 解码建行：用带键的构造器（表会按记录数预留 hash 空间），比逐键赋值少掉 rehash
+local function fillRows1(value, keys, cols, ex, from, last)
+    local k1, c1 = keys[1], cols[1]
+    local refMap, ref = ex.refMap, ex.ref
+    for i = from, last do
+        local row = { [k1] = c1[i] }
+        ref = ref + 1
+        refMap[ref] = row
+        value[i] = row
+    end
+    ex.ref = ref
+end
+
+local function fillRows2(value, keys, cols, ex, from, last)
+    local k1, k2 = keys[1], keys[2]
+    local c1, c2 = cols[1], cols[2]
+    local refMap, ref = ex.refMap, ex.ref
+    for i = from, last do
+        local row = { [k1] = c1[i], [k2] = c2[i] }
+        ref = ref + 1
+        refMap[ref] = row
+        value[i] = row
+    end
+    ex.ref = ref
+end
+
+local function fillRows3(value, keys, cols, ex, from, last)
+    local k1, k2, k3 = keys[1], keys[2], keys[3]
+    local c1, c2, c3 = cols[1], cols[2], cols[3]
+    local refMap, ref = ex.refMap, ex.ref
+    for i = from, last do
+        local row = { [k1] = c1[i], [k2] = c2[i], [k3] = c3[i] }
+        ref = ref + 1
+        refMap[ref] = row
+        value[i] = row
+    end
+    ex.ref = ref
+end
+
+local function fillRows4(value, keys, cols, ex, from, last)
+    local k1, k2, k3, k4 = keys[1], keys[2], keys[3], keys[4]
+    local c1, c2, c3, c4 = cols[1], cols[2], cols[3], cols[4]
+    local refMap, ref = ex.refMap, ex.ref
+    for i = from, last do
+        local row = { [k1] = c1[i], [k2] = c2[i], [k3] = c3[i], [k4] = c4[i] }
+        ref = ref + 1
+        refMap[ref] = row
+        value[i] = row
+    end
+    ex.ref = ref
+end
+
+local function fillRows5(value, keys, cols, ex, from, last)
+    local k1, k2, k3, k4, k5 = keys[1], keys[2], keys[3], keys[4], keys[5]
+    local c1, c2, c3, c4, c5 = cols[1], cols[2], cols[3], cols[4], cols[5]
+    local refMap, ref = ex.refMap, ex.ref
+    for i = from, last do
+        local row = {
+            [k1] = c1[i], [k2] = c2[i], [k3] = c3[i], [k4] = c4[i], [k5] = c5[i],
+        }
+        ref = ref + 1
+        refMap[ref] = row
+        value[i] = row
+    end
+    ex.ref = ref
+end
+
+local function fillRows6(value, keys, cols, ex, from, last)
+    local k1, k2, k3, k4, k5, k6 = keys[1], keys[2], keys[3], keys[4], keys[5], keys[6]
+    local c1, c2, c3, c4, c5, c6 = cols[1], cols[2], cols[3], cols[4], cols[5], cols[6]
+    local refMap, ref = ex.refMap, ex.ref
+    for i = from, last do
+        local row = {
+            [k1] = c1[i], [k2] = c2[i], [k3] = c3[i],
+            [k4] = c4[i], [k5] = c5[i], [k6] = c6[i],
+        }
+        ref = ref + 1
+        refMap[ref] = row
+        value[i] = row
+    end
+    ex.ref = ref
+end
+
+local function fillRows7(value, keys, cols, ex, from, last)
+    local k1, k2, k3, k4, k5, k6, k7 = keys[1], keys[2], keys[3], keys[4], keys[5], keys[6], keys[7]
+    local c1, c2, c3, c4, c5, c6, c7 = cols[1], cols[2], cols[3], cols[4], cols[5], cols[6], cols[7]
+    local refMap, ref = ex.refMap, ex.ref
+    for i = from, last do
+        local row = {
+            [k1] = c1[i], [k2] = c2[i], [k3] = c3[i], [k4] = c4[i],
+            [k5] = c5[i], [k6] = c6[i], [k7] = c7[i],
+        }
+        ref = ref + 1
+        refMap[ref] = row
+        value[i] = row
+    end
+    ex.ref = ref
+end
+
+local function fillRows8(value, keys, cols, ex, from, last)
+    local k1, k2, k3, k4, k5, k6, k7, k8 = keys[1], keys[2], keys[3], keys[4], keys[5], keys[6], keys[7], keys[8]
+    local c1, c2, c3, c4, c5, c6, c7, c8 = cols[1], cols[2], cols[3], cols[4], cols[5], cols[6], cols[7], cols[8]
+    local refMap, ref = ex.refMap, ex.ref
+    for i = from, last do
+        local row = {
+            [k1] = c1[i], [k2] = c2[i], [k3] = c3[i], [k4] = c4[i],
+            [k5] = c5[i], [k6] = c6[i], [k7] = c7[i], [k8] = c8[i],
+        }
+        ref = ref + 1
+        refMap[ref] = row
+        value[i] = row
+    end
+    ex.ref = ref
+end
+
+local RowFillers = { fillRows1, fillRows2, fillRows3, fillRows4, fillRows5, fillRows6, fillRows7, fillRows8 }
+
+-- 兜底（正常不会用到：编码端只对 1~8 个键的形状做列式打包）
+local function fillRowsAny(value, keys, cols, ex, from, last)
+    local nkeys = #keys
+    local refMap, ref = ex.refMap, ex.ref
+    for i = from, last do
+        local row = {}
+        for c = 1, nkeys do
+            row[keys[c]] = cols[c][i]
+        end
+        ref = ref + 1
+        refMap[ref] = row
+        value[i] = row
+    end
+    ex.ref = ref
+end
+
 --- 取形状的值种类串；未推导过则从首次实例留在 buf 里的 token 反推
 ---@param node table
 ---@param buf table
@@ -1051,8 +1184,6 @@ local decodeMethods;decodeMethods = {
     end,
     [RowArray] = function (ex)
         -- 这里返回的只是行列表容器，不占用 ref 编号（编码端只登记了每一行）
-        local value = {}
-
         local refid = decode(ex)
         local count = decode(ex)
         local keys = ex.simpleMap[refid]
@@ -1063,26 +1194,14 @@ local decodeMethods;decodeMethods = {
         local str = ex.str
         local interrupt = ex.interrupt
 
-        -- 先把行都建出来，列数据直接写进行里，省掉一次全量拷贝
-        for i = 1, count do
-            local row = {}
-            ex.ref = ex.ref + 1
-            ex.refMap[ex.ref] = row
-            value[i] = row
-        end
-
-        local boolKeys
+        -- 逐列解出（块大小与编码端一致）
+        local cols = {}
         for c = 1, nkeys do
             local code = stringByte(codesStr, c)
             local spec = ColumnSpecs[code]
             local formats = ColumnFormats[spec]
             local size = SpecSize[spec]
-            local key = keys[c]
-            if code == 8 then
-                boolKeys = boolKeys or {}
-                boolKeys[#boolKeys+1] = key
-            end
-            -- 块大小与编码端一致
+            local col = {}
             for i = 1, count, IntArrayBlock do
                 local n = count - i + 1
                 if n > IntArrayBlock then
@@ -1091,23 +1210,37 @@ local decodeMethods;decodeMethods = {
                 local format = formats[n] or ('<' .. stringRep(spec, n))
                 local packing = tablePack(stringUnpack(format, str, index))
                 index = index + n * size
-                for k = 1, n do
-                    value[i + k - 1][key] = packing[k]
-                end
+                tableMove(packing, 1, n, i, col)
                 if interrupt then
                     interrupt()
                 end
             end
+            if code == 8 then
+                -- bool 列按 1 字节 0/1 存
+                for i = 1, count do
+                    col[i] = col[i] == 1
+                end
+            end
+            cols[c] = col
         end
         ex.index = index
 
-        if boolKeys then
-            for i = 1, count do
-                local row = value[i]
-                for b = 1, #boolKeys do
-                    local key = boolKeys[b]
-                    row[key] = row[key] == 1
-                end
+        -- 按列数组建行，分块调用便于中断分帧
+        local value = {}
+        local filler = RowFillers[nkeys] or fillRowsAny
+        local i = 1
+        while true do
+            local last = i + InterruptStep - 1
+            if last > count then
+                last = count
+            end
+            filler(value, keys, cols, ex, i, last)
+            if last >= count then
+                break
+            end
+            i = last + 1
+            if interrupt then
+                interrupt()
             end
         end
 
