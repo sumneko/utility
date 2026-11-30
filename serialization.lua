@@ -263,27 +263,31 @@ local encodeMethods;encodeMethods = {
 
             buf[#buf+1] = ArrayE
         elseif allSimpleKey then
-            local keyBuf = {}
+            buf[#buf+1] = STableB
+            local mark = #buf
+            local keyStart = #buf + 1
             local i = 1
             for k in next, value do
                 if k == i then
                     -- 数组部分
                     i = i + 1
-                    keyBuf[#keyBuf+1] = Array
+                    buf[#buf+1] = Array
                 else
                     -- 混合表部分
-                    encode(k, keyBuf, ex)
+                    encode(k, buf, ex)
                 end
             end
-            local keyContent = tableConcat(keyBuf)
+            local keyContent = tableConcat(buf, '', keyStart, #buf)
             local refid = ex.simpleMap[keyContent]
             if refid then
-                buf[#buf+1] = RTableB
+                buf[mark] = RTableB
+                local keyEnd = #buf
+                for j = keyEnd, keyStart, -1 do
+                    buf[j] = nil
+                end
                 encode(refid, buf, ex)
             else
-                buf[#buf+1] = STableB
                 ex.simpleMap[keyContent] = myRef
-                buf[#buf+1] = keyContent
                 buf[#buf+1] = Sep
             end
 
