@@ -27,7 +27,6 @@ local I6      = '6'
 local I7      = '7'
 local I8      = '8'
 local I9      = '9'
-local SmallInt = { I0, I1, I2, I3, I4, I5, I6, I7, I8, I9 }
 local Char1   = 'V'
 local Char2   = 'W'
 local Str8    = 'X'
@@ -57,6 +56,8 @@ local EndSymbol   = { '<END>' }
 local ArraySymbol = { '<ARRAY>' }
 local SepSymbol   = { '<SEP>' }
 local ShapeRefid  = { '<SHAPE>' } -- 形状 trie 末节点的 refid 标记键
+
+local SmallInt = { I0, I1, I2, I3, I4, I5, I6, I7, I8, I9 } -- 0~9 整数编码结果
 
 ---@alias Serialization.SupportTypes
 ---| number
@@ -647,7 +648,7 @@ end
 local M = {}
 
 --- 版本号，中间的版本号变化会导致不兼容（新版本序列化的结果旧版本不可反序列化）
-M.version = '1.3.4'
+M.version = '1.3.5'
 
 -- 将一个Lua值序列化为二进制数据。新版本的序列化结果，旧版本无法反序列化。
 ---@param data Serialization.SupportTypes | nil
