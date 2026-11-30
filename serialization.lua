@@ -312,7 +312,7 @@ local function shapeKinds(node, buf)
     if cached ~= nil then
         return cached or nil
     end
-    local kindsStr = false
+    local kindsStr
     local info = node[ShapeInfo]
     if info then
         local start = info // 128
@@ -334,8 +334,9 @@ local function shapeKinds(node, buf)
             end
         end
     end
-    node[ShapeKinds] = kindsStr
-    return kindsStr or nil
+    -- 记 false 表示这个形状不可按列打包，避免重复推导
+    node[ShapeKinds] = kindsStr or false
+    return kindsStr
 end
 
 -- 按列打包的尝试从数组第 from 行开始，返回打包（或顺手编码）的行数，0 表示这次没处理
@@ -565,7 +566,7 @@ local encodeMethods;encodeMethods = {
             buf[#buf+1] = False
         end
     end,
-    ['nil'] = function (value, buf)
+    ['nil'] = function (_, buf)
         buf[#buf+1] = Nil
     end,
     ['table'] = function (value, buf, ex, disableHook)

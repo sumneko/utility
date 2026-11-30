@@ -97,21 +97,21 @@ do
     }
 end
 
-local t = {}
+local sparse = {}
 for i = 1, 10000 do
-    t[i] = i * 10
-    t[i * 10000] = i * 100000000
+    sparse[i] = i * 10
+    sparse[i * 10000] = i * 100000000
 end
-test(t)
+test(sparse)
 
-local t = {}
-t.self = t
-test(t)
+local selfRef = {}
+selfRef.self = selfRef
+test(selfRef)
 
 local largeTable = require 'test.input.mz'
-local bin, p = test(largeTable)
-print('序列化+反序列化耗时：', p)
-print('二进制大小：', #bin / 1024 / 1024, 'MB')
+local mzBin, mzCost = test(largeTable)
+print('序列化+反序列化耗时：', mzCost)
+print('二进制大小：', #mzBin / 1024 / 1024, 'MB')
 
 test({
     x = {
@@ -369,20 +369,8 @@ do
     assert(nt3[2] == nil, 'ignoreUnknownType 数组: [2] 应为 nil')
     assert(nt3[3] == 30, 'ignoreUnknownType 数组: [3] 丢失')
 
-    -- 未知类型 key → 整对跳过，不写入 nil key
+    -- 未知类型 key → 整对跳过，不写入 nil key（这里用 coroutine 作为 key）
     local co = coroutine.create(function () end)
-    local t4 = setmetatable({}, {
-        __pairs = function ()
-            local data = { { co, 'bad_key_val' }, { 'ok', 'good' } }
-            local i = 0
-            return function ()
-                i = i + 1
-                if data[i] then return data[i][1], data[i][2] end
-            end
-        end
-    })
-    -- t4 实际上是普通表，直接用 next 不会遍历到 co key，
-    -- 改用真实写法：table 本身含 coroutine key
     local t5 = {}
     t5[co] = 'coroutine_val'
     t5['normal'] = 'hi'
