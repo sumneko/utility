@@ -5,7 +5,6 @@ local stringPack   = string.pack
 local stringUnpack = string.unpack
 local stringSub    = string.sub
 local tableConcat  = table.concat
-local tableSort    = table.sort
 
 local Number  = 'N' -- 本地编码的数字
 local Double  = 'D' -- 双精度浮点数
@@ -68,7 +67,6 @@ local encode
 ---@param ex table
 ---@return any[] keys
 ---@return boolean allSimpleKey
----@return string|false keyType -- 键类型一致时为 'string' 或 'number'，混合或其它类型为 false
 ---@return integer? arrayLen
 local function peekTable(t, ex)
     ---@type integer?
@@ -76,17 +74,12 @@ local function peekTable(t, ex)
     local arrayLen
     local keys = {}
     local allSimpleKey = true
-    ---@type string|false
-    local keyType = 'string'
     local interrupt = ex.interrupt
     local count = ex.count
     for k in next, t do
         keys[#keys+1] = k
         local tp = type(k)
         if tp == 'number' then
-            if keyType == 'string' then
-                keyType = 'number'
-            end
             if mathType(k) == 'integer' and k > 0 then
                 if maxInteger and k > maxInteger then
                     maxInteger = k --[[@as integer]]
@@ -96,14 +89,10 @@ local function peekTable(t, ex)
                 maxInteger = nil
             end
         elseif tp == 'string' then
-            if keyType == 'number' then
-                keyType = false
-            end
             maxInteger = nil
         else
             maxInteger = nil
             allSimpleKey = false
-            keyType = false
         end
         if interrupt then
             count = count + 1
@@ -119,15 +108,7 @@ local function peekTable(t, ex)
     if maxInteger and #keys * 4 >= maxInteger then
         arrayLen = maxInteger
     end
-    return keys, allSimpleKey, keyType, arrayLen
-end
-
-local function compareKey(a, b)
-    local ta, tb = type(a), type(b)
-    if ta == tb then
-        return a < b
-    end
-    return ta == 'number'
+    return keys, allSimpleKey, arrayLen
 end
 
 local encodeMethods;encodeMethods = {
@@ -273,7 +254,7 @@ local encodeMethods;encodeMethods = {
 
         local myRef = ex.refid
 
-        local keys, allSimpleKey, keyType, arrayLen = peekTable(value, ex)
+        local keys, allSimpleKey, arrayLen = peekTable(value, ex)
         if arrayLen then
             buf[#buf+1] = ArrayB
 
@@ -283,13 +264,6 @@ local encodeMethods;encodeMethods = {
 
             buf[#buf+1] = ArrayE
         elseif allSimpleKey then
-            if keyType then
-                -- 键类型一致时可用默认比较，省掉一次 Lua 层比较函数调用
-                tableSort(keys)
-            else
-                tableSort(keys, compareKey)
-            end
-
             local keyBuf = {}
             local i = 1
             for n = 1, #keys do
@@ -661,7 +635,7 @@ end
 local M = {}
 
 --- 版本号，中间的版本号变化会导致不兼容（新版本序列化的结果旧版本不可反序列化）
-M.version = '1.3.2'
+M.version = '1.3.3'
 
 -- 将一个Lua值序列化为二进制数据。新版本的序列化结果，旧版本无法反序列化。
 ---@param data Serialization.SupportTypes | nil
