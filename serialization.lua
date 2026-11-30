@@ -2,8 +2,10 @@ local type         = type
 local tostring     = tostring
 local mathType     = math.type
 local stringPack   = string.pack
+local stringChar   = string.char
 local stringUnpack = string.unpack
 local stringSub    = string.sub
+local stringByte   = string.byte
 local tableConcat  = table.concat
 
 local Number  = 'N' -- 本地编码的数字
@@ -25,6 +27,7 @@ local I6      = '6'
 local I7      = '7'
 local I8      = '8'
 local I9      = '9'
+local SmallInt = { I0, I1, I2, I3, I4, I5, I6, I7, I8, I9 }
 local Char1   = 'V'
 local Char2   = 'W'
 local Str8    = 'X'
@@ -68,6 +71,7 @@ local encode
 ---@param ex table
 ---@return boolean allSimpleKey
 ---@return integer? arrayLen
+---@return integer? shapeRefid
 local function peekTable(t, ex)
     ---@type integer?
     local maxInteger = #t
@@ -76,6 +80,9 @@ local function peekTable(t, ex)
     local allSimpleKey = true
     local interrupt = ex.interrupt
     local count = ex.count
+    -- 顺手走一遍 structure 前缀树，省掉简易表之后的一次重复遍历
+    local node = maxInteger == 0 and ex.shape or nil
+    local shapeRefid
     if maxInteger > 0 then
         local i = 1
         for k in next, t do
@@ -129,6 +136,9 @@ local function peekTable(t, ex)
                 maxInteger = nil
                 allSimpleKey = false
             end
+            if node then
+                node = node[k]
+            end
             if interrupt then
                 count = count + 1
                 if count >= InterruptStep then
@@ -144,7 +154,10 @@ local function peekTable(t, ex)
     if maxInteger and nkeys * 4 >= maxInteger then
         arrayLen = maxInteger
     end
-    return allSimpleKey, arrayLen
+    if node then
+        shapeRefid = node[ShapeRefid]
+    end
+    return allSimpleKey, arrayLen, shapeRefid
 end
 
 local encodeMethods;encodeMethods = {
@@ -152,56 +165,11 @@ local encodeMethods;encodeMethods = {
         if mathType(value) == 'integer' then
             if value >= 0 then
                 if value < 10 then
-                    if value == 0 then
-                        buf[#buf+1] = I0
-                        return
-                    end
-                    if value < 5 then
-                        if value < 3 then
-                            if value == 1 then
-                                buf[#buf+1] = I1
-                                return
-                            end
-                            if value == 2 then
-                                buf[#buf+1] = I2
-                                return
-                            end
-                        else
-                            if value == 3 then
-                                buf[#buf+1] = I3
-                                return
-                            end
-                            if value == 4 then
-                                buf[#buf+1] = I4
-                                return
-                            end
-                        end
-                    elseif value < 8 then
-                        if value == 5 then
-                            buf[#buf+1] = I5
-                            return
-                        end
-                        if value == 6 then
-                            buf[#buf+1] = I6
-                            return
-                        end
-                        if value == 7 then
-                            buf[#buf+1] = I7
-                            return
-                        end
-                    else
-                        if value == 8 then
-                            buf[#buf+1] = I8
-                            return
-                        end
-                        if value == 9 then
-                            buf[#buf+1] = I9
-                            return
-                        end
-                    end
+                    buf[#buf+1] = SmallInt[value + 1]
+                    return
                 end
                 if value < (1 << 8) then
-                    buf[#buf+1] = UInt8 .. stringPack('<I1', value)
+                    buf[#buf+1] = UInt8 .. stringChar(value)
                     return
                 elseif value < (1 << 16) then
                     buf[#buf+1] = UInt16 .. stringPack('<I2', value)
@@ -290,7 +258,7 @@ local encodeMethods;encodeMethods = {
 
         local myRef = ex.refid
 
-        local allSimpleKey, arrayLen = peekTable(value, ex)
+        local allSimpleKey, arrayLen, shapeRefid = peekTable(value, ex)
         if arrayLen then
             buf[#buf+1] = ArrayB
 
@@ -300,30 +268,12 @@ local encodeMethods;encodeMethods = {
 
             buf[#buf+1] = ArrayE
         elseif allSimpleKey then
-            local interrupt = ex.interrupt
-            local count = ex.count
-            local node = ex.shape
-            for k in next, value do
-                node = node[k]
-                if not node then
-                    break
-                end
-                if interrupt then
-                    count = count + 1
-                    if count >= InterruptStep then
-                        count = 0
-                        ex.count = 0
-                        interrupt()
-                    end
-                end
-            end
-            ex.count = count
-            local shapeRefid = node and node[ShapeRefid]
             if shapeRefid then
                 buf[#buf+1] = RTableB
                 encode(shapeRefid, buf, ex)
             else
                 buf[#buf+1] = STableB
+                local node = ex.shape
                 local i = 1
                 for k in next, value do
                     if k == i then
@@ -334,11 +284,7 @@ local encodeMethods;encodeMethods = {
                         -- 混合表部分
                         encode(k, buf, ex)
                     end
-                end
-                buf[#buf+1] = Sep
-
-                node = ex.shape
-                for k in next, value do
+                    -- 顺便把 structure 前缀树建出来，省一次遍历
                     local n = node[k]
                     if not n then
                         n = {}
@@ -346,6 +292,7 @@ local encodeMethods;encodeMethods = {
                     end
                     node = n
                 end
+                buf[#buf+1] = Sep
                 node[ShapeRefid] = myRef
             end
 
@@ -668,6 +615,11 @@ local decodeMethods;decodeMethods = {
     end,
 }
 
+local decodeByte = {}
+for k, v in next, decodeMethods do
+    decodeByte[stringByte(k)] = v
+end
+
 ---@param ex table
 ---@return any
 function decode(ex)
@@ -681,9 +633,14 @@ function decode(ex)
             ex.count = c
         end
     end
-    local tp = stringSub(ex.str, ex.index, ex.index)
-    ex.index = ex.index + 1
-    return decodeMethods[tp](ex)
+    local index = ex.index
+    local by = stringByte(ex.str, index)
+    ex.index = index + 1
+    if by >= 48 and by <= 57 then
+        -- I0~I9 直接由字节换算，免去一次分发
+        return by - 48
+    end
+    return decodeByte[by](ex)
 end
 
 ---@class Serialization
@@ -696,7 +653,7 @@ M.version = '1.3.4'
 ---@param data Serialization.SupportTypes | nil
 ---@param hook? fun(value: table): Serialization.SupportTypes | nil, string?
 ---@param ignoreUnknownType? boolean
----@param interrupt? fun() 中断函数，在协程中调用时可在此 coroutine.yield()
+---@param interrupt? fun() 中断函数，在协程中调用时可在此 coroutine.yield() 。请勿在中断过程中修改传入的data
 ---@return string
 function M.encode(data, hook, ignoreUnknownType, interrupt)
     if data == nil then
