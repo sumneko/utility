@@ -1,3 +1,4 @@
+require 'globalclass'
 local attributeSystem = require 'attribute'
 
 do

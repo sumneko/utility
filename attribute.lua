@@ -11,16 +11,14 @@ local API = {}
 ---@field package require table<string, string[]>
 ---@field package touched table<Attribute.Instance, table<string, number>>
 ---@field package dirtySet table<Attribute.Instance, true>
-local System = {}
----@package
-System.__index = System
+local System = Class 'Attribute.System'
 
 System.defaultFormula = '{!} * (1 + 0.01 * {%})'
 System.defaultBaseSymbol = '!'
 
 ---@package
 ---@return Attribute.System
-function System:init()
+function System:__init()
     self.instID    = 0
     self.defines   = {}
     self.methods   = {}
@@ -223,15 +221,13 @@ end
 ---@field package maxKeepRate? boolean
 ---@field package needRecordTouch? boolean
 ---@field package compiled? boolean
-local Define = {}
----@package
-Define.__index = Define
+local Define = Class 'Attribute.Define'
 
 ---@package
 ---@param system Attribute.System
 ---@param name string
 ---@return Attribute.Define
-function Define:init(system, name)
+function Define:__init(system, name)
     self.system = system
     self.name = name
     return self
@@ -795,15 +791,13 @@ end
 ---@field package events? [integer, function][]
 ---@field package eventID integer
 ---@field package attention? table<string, integer>
-local Instance = {}
----@package
-Instance.__index = Instance
+local Instance = Class 'Attribute.Instance'
 
 ---@package
 ---@param system Attribute.System
 ---@param customData? any
 ---@return Attribute.Instance
-function Instance:init(system, customData)
+function Instance:__init(system, customData)
     system.instID = system.instID + 1
     self.id         = system.instID
     self.system     = system
@@ -895,10 +889,7 @@ end
 ---@field instance Attribute.Instance
 ---@field name string
 ---@field value number
----@field removed? boolean
-local Modifier = {}
----@package
-Modifier.__index = Modifier
+local Modifier = Class 'Attribute.Modifier'
 
 ---创建一个属性增量持有物，撤销（remove）时自动扣回
 ---@param name string
@@ -906,17 +897,23 @@ Modifier.__index = Modifier
 ---@return Attribute.Modifier
 function Instance:modifier(name, value)
     self:add(name, value)
-    return setmetatable({
-        instance = self,
-        name = name,
-        value = value,
-    }, Modifier)
+    return New 'Attribute.Modifier' (self, name, value)
+end
+
+---@package
+---@param instance Attribute.Instance
+---@param name string
+---@param value number
+function Modifier:__init(instance, name, value)
+    self.instance = instance
+    self.name = name
+    self.value = value
 end
 
 ---更新持有物的值，按差值增量调整
 ---@param value number
 function Modifier:update(value)
-    if self.removed then
+    if not IsValid(self) then
         return
     end
     local delta = value - self.value
@@ -929,10 +926,11 @@ end
 
 ---撤销这个持有物，把增量扣回
 function Modifier:remove()
-    if self.removed then
-        return
-    end
-    self.removed = true
+    Delete(self)
+end
+
+---@package
+function Modifier:__del()
     self.instance:add(self.name, -self.value)
 end
 
@@ -1016,7 +1014,7 @@ end
 
 ---@return Attribute.System
 function API.create()
-    return setmetatable({}, System):init()
+    return New 'Attribute.System' ()
 end
 
 ---@package
@@ -1024,7 +1022,7 @@ end
 ---@param name string
 ---@return Attribute.Define
 function API.createDefine(system, name)
-    return setmetatable({}, Define):init(system, name)
+    return New 'Attribute.Define' (system, name)
 end
 
 ---@package
@@ -1032,7 +1030,7 @@ end
 ---@param customData? any
 ---@return Attribute.Instance
 function API.createInstance(system, customData)
-    return setmetatable({}, Instance):init(system, customData)
+    return New 'Attribute.Instance' (system, customData)
 end
 
 return API
