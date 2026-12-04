@@ -24,6 +24,7 @@ dofile 'test/merge-files.lua'
 dofile 'test/big-number-y3.lua'
 dofile 'test/base64.lua'
 dofile 'test/aes.lua'
+dofile 'test/spatial-hash.lua'
 
 -- 这个太慢了，最后测试
 --dofile 'test/thex2.lua'
